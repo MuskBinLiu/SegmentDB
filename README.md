@@ -15,7 +15,7 @@
 
 <sub>Recorded PPG and arterial pressure from <a href="https://physionet.org/content/mimic3wdb/1.0/39/3981728/">MIMIC-III</a> (Moody et al., <a href="https://opendatacommons.org/licenses/odbl/1-0/">ODbL 1.0</a>) and <a href="https://vitaldb.net/dataset/">VitalDB</a> (Lee et al., <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>). Each trace shows four seconds resampled to 100 Hz and scaled separately for display. <a href="#quickstart">Reproduce the waveforms</a> · <a href="#spark-pipeline">Table 4 thresholds</a></sub>
 
-**[Paper](https://doi.org/10.34133/hds.0511)** · **[Full text](https://pmc.ncbi.nlm.nih.gov/articles/PMC13875008/)** · **[Source code](segmentdb/)**
+**[Paper](https://doi.org/10.34133/hds.0511)** · **[PySpark jobs](segmentdb/warehouse.py)** · **[Cluster guide](docs/pyspark.md)** · **[Source code](segmentdb/)**
 
 [Installation](#installation) · [Quickstart](#quickstart) · [Datasets](#datasets) · [Spark pipeline](#spark-pipeline) · [Features](#features) · [Citation](#citation)
 
@@ -25,7 +25,7 @@
 
 - The [study](https://doi.org/10.34133/hds.0511) combines **over 13 million segments** to test how well models trained on one dataset perform on another.
 - Extract signal quality, pulse shape, blood pressure and optional heart rate variability (HRV) features from **100 Hz waveforms**.
-- Use **Spark SQL** to select segments by signal quality and blood pressure range, then query the resulting Parquet files.
+- Run independent **PySpark jobs** for segmentation, feature extraction, SQL cohort selection and analysis. Reuse the stored features when changing a cohort definition.
 
 ## Installation
 
@@ -99,16 +99,34 @@ Supply pressures in mmHg, except for the original BCG column.
 
 ## Spark pipeline
 
-Install the Spark and HRV extras on the driver and workers. Spark requires a compatible JVM and filesystem configuration.
+The [job runner](segmentdb/warehouse.py) implements the processing layers in [Figure 1](https://pmc.ncbi.nlm.nih.gov/articles/PMC13875008/#F1). Each job reads the preceding layer from storage and writes a new Parquet directory. See the [cluster guide](docs/pyspark.md) for input layouts, HDFS paths and YARN submission.
+
+| Stage | PySpark implementation | Output |
+|:--|:--|:--|
+| [Ingest](segmentdb/ingest.py) | CSV readers, ordered windows and metadata joins | Aligned samples with recording and optional subject IDs |
+| [Segment](segmentdb/segmentation.py) | `groupBy` and `applyInPandas` | Non-overlapping 100 Hz windows |
+| [Features](segmentdb/spark_features.py) | `rdd.mapPartitions` with an explicit Spark schema | Waveforms, quality, BP, pulse and optional HRV features |
+| [Select and summarize](segmentdb/subsets.py) | Spark SQL, grouped statistics and semi-joins | Table 4 subsets and Table 3-style counts |
+| [Correlate](segmentdb/analysis.py) | Distributed covariance and standard deviation | Segment-level or mean within-subject correlations for Figures 6 and 7 |
+
+**Try it on real signals.** Install the Spark and HRV extras with a compatible JVM and local Hadoop filesystem. The [local Spark example](examples/spark_real_signals.py) uses the same two public recordings as the quickstart. It writes the intermediate layers to a temporary directory, applies Table 4 and prints the retained windows.
 
 ```bash
 python -m pip install ".[spark,hrv]"
-python -m segmentdb.spark queensland recordings/ segments/ --hrv --high-quality
+python examples/spark_real_signals.py --hrv
 ```
 
-The job reads CSV files with headers. Each sample needs a de-identified recording key (`subject_seg_id`), a consecutive zero-based integer sample number (`index`) and the [signal columns](#datasets). Use a separate key for each uninterrupted recording.
+**Run individual jobs.** The default CSV layout requires a de-identified recording key (`subject_seg_id`), a consecutive zero-based integer sample number (`index`) and the [signal columns](#datasets). Use one recording key per uninterrupted recording. Include a separate `subject_id` for subject-level analysis.
 
-Output goes to a new Parquet directory partitioned by recording. Each row represents a non-overlapping window, with pipe-separated waveform samples. By default the job keeps partial tails that yield at least one output sample.
+```bash
+python -m segmentdb.warehouse segment queensland recordings/ segments/
+python -m segmentdb.warehouse features queensland segments/ features/ --hrv
+python -m segmentdb.warehouse summary queensland features/ counts/
+python -m segmentdb.warehouse select queensland features/ clean/
+python -m segmentdb.warehouse correlate queensland clean/ correlations/ --level segment
+```
+
+For a single pass, `python -m segmentdb.spark queensland recordings/ output/ --hrv --high-quality` keeps the original recording-level output schema.
 
 <details>
 <summary><b>Quality filters and thresholds from Table 4</b></summary>
@@ -136,7 +154,7 @@ Output goes to a new Parquet directory partitioned by recording. Each row repres
 <details>
 <summary><b>Differences from the original cluster jobs</b></summary>
 
-This implementation combines the study’s dataset-specific jobs. The published thresholds and processing changes can yield different rows from the original jobs.
+The public code shares transformations across the study’s dataset-specific jobs. The published thresholds and processing changes can yield different rows from the original jobs.
 
 - The filter uses `*_snr` in dB from Equation 4 and `*_ypeak` for autocorrelation. The original linear ratios are available as `*_snr_linear`. The `*_ac` columns measure amplitude.
 - Pulse selection uses a repeatable seed per recording and window. The short-clip path uses SciPy minima detection. The [pulse module](segmentdb/pulse.py) documents differences between the source formulas and Table 7.

@@ -2,6 +2,8 @@
 
 import unittest
 from importlib.util import find_spec
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 
 @unittest.skipUnless(find_spec("pyspark"), "requires the spark extra")
@@ -50,3 +52,57 @@ class SparkTests(unittest.TestCase):
         self.assertEqual(high_quality(frame, "vitaldb").count(), 1)
         with self.assertRaises(ValueError):
             high_quality(frame, "ppg-bp")
+
+    def test_conflicting_subjects_at_window_boundary(self):
+        from segmentdb.segmentation import segment_recordings
+
+        samples = self.spark.range(200).selectExpr(
+            "'one' AS subject_seg_id", "IF(id < 100, 'p1', 'p2') AS subject_id",
+            "id AS index", "1 AS Pleth", "120 AS SBP", "80 AS DBP",
+        )
+        windows = segment_recordings(samples, "queensland", window_seconds=1)
+        with self.assertRaisesRegex(Exception, "Conflicting subject IDs across windows"):
+            windows.collect()
+
+    def test_independent_parquet_jobs(self):
+        from segmentdb.warehouse import parse_args, run
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+
+            def path(name):
+                return (root / name).as_uri()
+
+            def job(stage, source, destination, *options):
+                args = parse_args([stage, "queensland", path(source), path(destination), *options])
+                run(self.spark, args)
+
+            self.spark.range(9000).selectExpr(
+                "'0001' AS subject_seg_id", "' 003 ' AS subject_id", "id AS index",
+                "cos(2 * pi() * id / 100) AS Pleth",
+                "100 + 10 * (id DIV 3000) AS SBP", "80 AS DBP",
+            ).write.csv(path("samples"), header=True)
+            job("segment", "samples", "segments")
+            segments = self.spark.read.parquet(path("segments"))
+            self.assertNotIn("sbp_median", segments.columns)
+            self.assertEqual(segments.count(), 3)
+            job("features", "segments", "features", "--partitions", "2")
+            job("select", "features", "selected", "--where", "sbp_median >= 110",
+                "--min-subject-sbp-std", "5")
+            clean = self.spark.read.parquet(path("selected")).orderBy("window_id")
+            self.assertEqual(
+                [(r.subject_id, r.subject_seg_id, r.window_id, r.sbp_median) for r in clean.collect()],
+                [("003", "0001", 1, 110), ("003", "0001", 2, 120)],
+            )
+            job("summary", "features", "report")
+            report = self.spark.read.parquet(path("report")).first()
+            self.assertEqual((report.segments, report.recordings, report.subjects), (3, 1, 1))
+            job("correlate", "selected", "analysis", "--features", "sbp_mean", "--level", "subject")
+            results = self.spark.read.parquet(path("analysis")).collect()
+            sbp = next(r for r in results if r.target == "sbp_median")
+            self.assertEqual(sbp.n, 1)
+            self.assertAlmostEqual(sbp.pcc, 1.0)
+            job("select", "features", "empty", "--where", "sbp_median > 180")
+            empty = self.spark.read.parquet(path("empty"))
+            self.assertEqual(set(empty.columns), set(clean.columns))
+            self.assertEqual(empty.count(), 0)

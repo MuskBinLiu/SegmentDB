@@ -24,6 +24,8 @@ class SegmentFeaturesTest(unittest.TestCase):
             self.assertEqual(row[f"ppg_{kind}_num"], len(indices))
             self.assertEqual(len(indices), 30)
         self.assertEqual(row["ppg_pulse_width_median"], 100)
+        self.assertAlmostEqual(row["ppg_raw_amp_range"], 2)
+        self.assertAlmostEqual(row["ppg_raw_amp_std"], self.ppg.std())
         self.assertAlmostEqual(row["sbp_median"], 120)
         self.assertAlmostEqual(row["dbp_median"], 80)
         self.assertEqual(row["sbp_nums"], 30)

@@ -1,5 +1,8 @@
 """Signal and blood pressure descriptors for the SegmentDB feature layer.
 
+Spark executors call these per-window functions from segmentdb.spark_features.
+See segmentdb.segmentation for the grouped input and segmentdb.subsets for SQL.
+
 The paper's SNR (Eq. 4) is in dB. The original Spark jobs also use a linear
 power ratio with different edge bins, retained here as *_snr_linear.
 Table 4 AC refers to *_ypeak, the strongest autocorrelation peak. The
@@ -27,6 +30,7 @@ FEATURE_TYPES = {
     "ppg_peak_idxs": str, "ppg_peak_num": int,
     "ppg_valley_idxs": str, "ppg_valley_num": int,
     **_columns("ppg_pulse_width", _STATS),
+    **_columns("ppg_raw_amp", _STATS),
     **_columns("ppg_filter_amp", _STATS),
     **_columns("ppg", _QUALITY),
     **_columns("abp", ("empty_ratio", "minus_ratio", "snr", "snr_linear")),
@@ -205,8 +209,7 @@ def _describe_waveform(out, prefix, samples, fs, high_hz):
     valid = np.isfinite(samples)
     out[f"{prefix}_empty_ratio"] = float(np.mean(~valid))
     out[f"{prefix}_minus_ratio"] = float(np.mean(valid & (samples < 0)))
-    if prefix == "abp":
-        _segment_stats(out, "abp_raw_amp", samples)
+    _segment_stats(out, f"{prefix}_raw_amp", samples)
     if not valid.all():
         return None
     out[f"{prefix}_dc"] = float(samples.mean())

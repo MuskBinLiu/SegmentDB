@@ -70,6 +70,22 @@ def prepare_window(dataset, *channels):
 def process_window(dataset, *channels, hrv=False, seed=0):
     """Build one feature row. The Spark job adds recording and window IDs."""
     data = prepare_window(dataset, *channels)
+    row = extract_features(dataset, data, hrv=hrv, seed=seed)
+    row.update(encode_window(data))
+    return row
+
+
+def encode_window(data):
+    """Serialize the aligned channels for the segment layer."""
+    row = {}
+    for name, samples in data.items():
+        row[name] = "|".join(map(str, samples))
+        row[f"{name}_length"] = len(samples)
+    return row
+
+
+def extract_features(dataset, data, *, hrv=False, seed=0):
+    """Compute descriptors directly on an already segmented 100 Hz window."""
     row = describe_segment(**data, high_hz=8 if dataset == "vitaldb" else 5)
     row.update(describe_pulse(data["ppg"], seed=seed, short_clip=dataset == "ppg-bp"))
     if hrv:
@@ -78,7 +94,4 @@ def process_window(dataset, *channels, hrv=False, seed=0):
         indices = row["ppg_valley_idxs"]
         valleys = np.fromstring(indices, dtype=int, sep="|") if indices else []
         row.update(describe_hrv(valleys))
-    for name, samples in data.items():
-        row[name] = "|".join(map(str, samples))
-        row[f"{name}_length"] = len(samples)
     return row
