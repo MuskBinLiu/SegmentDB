@@ -2,6 +2,8 @@
 
 The [SegmentDB paper](https://doi.org/10.34133/hds.0511) evaluates a model trained on VitalDB against held-out VitalDB subjects and five external cohorts. Tables 8–10 describe the cohorts, error criteria and subject-level results.
 
+For synthetic checks, historical prediction replay and single-batch evaluation, start with the [TML guide](tml-test-subsets.md). The two test subsets and model weights are excluded from this code release. Use the TML commands for two-batch files so the batch key is preserved.
+
 ## Run a comparison
 
 Start with the `pulse-features` Parquet output for each **quality-selected** cohort. The [Spark pipeline](pyspark.md) extracts representative PPG pulses and records median SBP and DBP in mmHg. Each input row must have a dataset name, an explicit deidentified `subject_id`, a recording ID (`subject_seg_id`) and a `window_id`. Keep the same subject ID across all recordings of one person within each dataset.
@@ -24,7 +26,9 @@ Provide each cohort once. You can omit any external dataset or pass a combined P
 
 `segmentdb.modeling.read_pulses(path)` projects 30 raw feature columns, both BP labels and the four keys. `pulse_predictors(frame)` returns the 31 predictors used by the shared training utility. It renames `HR`, `HR_p075`, `HR_p025`, `S_p025` and `D_p05` to `PW`, `PW75`, `PW25`, `SW25` and `DW50` respectively and derives `ST = PW - DT`. Here `HR` stores a pulse width. Nulls, nonfinite values and legacy `-99999` sentinels are treated as missing. The script omits missing labels separately for each target.
 
-`split_subjects` applies scikit-learn's `train_test_split(test_size=0.33)` to sorted VitalDB subject IDs. All other datasets are held out. The original utility gave no random seed. The example fixes it to 0 and uses explicit subject mappings across recordings. Table 8 lists 3,133 VitalDB subjects, while the text reports 2,099 training and 1,033 test subjects. The split on 3,133 IDs produces 2,099 training and 1,034 test subjects. The historical split and fitted parameters are unavailable, so scores from a new run may differ from Table 10.
+Use `--split original` to read the saved VitalDB assignments from `original_split`. The archive contains 2,099 training and 1,034 test groups, disjoint and consistent with 3,133 in Table 8. Page 14 reports 1,033 test subjects. All 22 archived model-target output sets match the 1,034 test groups. External rows are held out regardless of their original partition.
+
+The alternative `--split seeded` uses scikit-learn's `train_test_split(test_size=0.33)` on sorted VitalDB IDs with a default seed of 0. The historical utility did not specify a seed. Matching the counts with a seeded reconstruction does not recover membership. The TML CLI defaults to original assignments. The Spark-compatible output mode defaults to a seeded split.
 
 ## Estimators and tuning
 

@@ -1,29 +1,12 @@
 """Window preparation shared by the six SegmentDB data sources."""
 
-from typing import NamedTuple
-
 import numpy as np
 from scipy import signal
 
 from .features import describe_segment
 from .pulse import describe_pulse
-
-
-class Source(NamedTuple):
-    fs: int
-    columns: tuple[str, ...]
-    samples: int
-
-
-# Rates refer to the aligned inputs of the segmentation jobs, before resampling.
-SOURCES = {
-    "mimic-iii": Source(125, ("PPG", "ABP"), 3750),
-    "vitaldb": Source(100, ("SNUADC/PLETH", "SNUADC/ART"), 3000),
-    "bcg": Source(1000, ("PPG", "reBAP"), 30000),
-    "queensland": Source(100, ("Pleth", "SBP", "DBP"), 3000),
-    "ring-bp-dynamic": Source(100, ("ppg_infrared", "sbp", "dbp"), 3000),
-    "ppg-bp": Source(1000, ("PPG", "SBP", "DBP"), 2100),
-}
+# 保留原有导入路径。TML 可直接从 sources 读取数据源定义，无需加载信号处理模块。
+from .sources import SOURCES, Source
 
 
 def prepare_window(dataset, *channels):

@@ -4,6 +4,10 @@
 
 ### Cuffless blood pressure estimation across six datasets
 
+**TML source code** · [11 regression models](segmentdb/modeling.py) · [Train](examples/train_vitaldb.py) · [Evaluate](examples/evaluate_tml.py) · [Check subsets](examples/check_tml_subsets.py) · [中文运行说明](docs/tml-test-subsets.zh-CN.md)
+
+The PPG-BP and Ring-BP-Dynamic test subsets are pending authorization. This repository includes no test records, archived predictions or model weights. [Run the synthetic checks](#tml-code-and-test-subsets)
+
 [![Paper PDF](https://img.shields.io/badge/Paper-PDF-b31b1b?style=flat-square)](https://pmc-oa-opendata.s3.amazonaws.com/PMC13875008.1/PMC13875008.1.pdf) [![Journal Health Data Science](https://img.shields.io/badge/Journal-Health_Data_Science-1f6feb?style=flat-square)](https://doi.org/10.34133/hds.0511) [![Full text on PubMed Central](https://img.shields.io/badge/Full_text-PubMed_Central-087e78?style=flat-square)](https://pmc.ncbi.nlm.nih.gov/articles/PMC13875008/) [![Citation BibTeX](https://img.shields.io/badge/Citation-BibTeX-6741b3?style=flat-square)](#citation)
 
 [![Python 3.11](https://img.shields.io/badge/Python-3.11-3776ab?style=flat-square&logo=python&logoColor=white)](#installation) [![Apache Spark 3.5](https://img.shields.io/badge/Apache_Spark-3.5-e25a1c?style=flat-square&logo=apachespark&logoColor=white)](#spark-pipeline) [![NumPy](https://img.shields.io/badge/NumPy-013243?style=flat-square&logo=numpy&logoColor=white)](https://numpy.org/) [![SciPy](https://img.shields.io/badge/SciPy-8caae6?style=flat-square&logo=scipy&logoColor=black)](https://scipy.org/) [![Code MIT](https://img.shields.io/badge/Code-MIT-2ea44f?style=flat-square)](LICENSE)
@@ -17,7 +21,7 @@
 
 **[Paper](https://doi.org/10.34133/hds.0511)** · **[PySpark jobs](segmentdb/warehouse.py)** · **[Analysis notebook](examples/analysis.ipynb)** · **[Model evaluation](docs/models.md)** · **[Cluster guide](docs/pyspark.md)**
 
-[Installation](#installation) · [Quickstart](#quickstart) · [Datasets](#datasets) · [Spark pipeline](#spark-pipeline) · [Features](#features) · [Citation](#citation)
+[Installation](#installation) · [TML code and test subsets](#tml-code-and-test-subsets) · [Quickstart](#quickstart) · [Datasets](#datasets) · [Spark pipeline](#spark-pipeline) · [Features](#features) · [Citation](#citation)
 
 </div>
 
@@ -36,6 +40,60 @@ git clone https://github.com/MuskBinLiu/SegmentDB.git
 cd SegmentDB
 python -m pip install .
 ```
+
+## TML code and test subsets
+
+**[TML guide](docs/tml-test-subsets.md) · [中文运行说明](docs/tml-test-subsets.zh-CN.md)** · [Paper](https://doi.org/10.34133/hds.0511)
+
+The traditional machine learning (TML) pipeline fits separate models for systolic and diastolic blood pressure. The 11 regressors share one training pipeline, including Linear Regression, Lasso and CatBoost.
+
+| Source | Where to start |
+| --- | --- |
+| [Model implementation](segmentdb/modeling.py) | `pulse_predictors` builds 31 features. `split_subjects` selects VitalDB training subjects. `_regressor` selects a model and `fit_predict` fits both targets. |
+| [Training command](examples/train_vitaldb.py) | Load one or more external cohorts and export predictions by dataset and feature batch. |
+| [Evaluation command](examples/evaluate_tml.py) | Align predictions with labels by window, score each record group and average the scores. |
+| [Subset checks](examples/check_tml_subsets.py) | Check file hashes and verify that the deduplicated rows match the later batch. |
+
+Run these checks from the repository root with Python 3.11. They use synthetic data and require no clinical records, weights or Spark cluster.
+
+```bash
+python -m pip install -e ".[models]"
+python -m unittest discover -s tests -p "test_modeling.py"
+python -m unittest discover -s tests -p "test_evaluate_tml.py"
+python -m unittest discover -s tests -p "test_check_tml_subsets.py"
+```
+
+### Test data and evaluation
+
+Both data packages are pending authorization. The counts below describe the original **test** partition. The historical version keeps both feature batches per window for scoring archived predictions. The deduplicated version keeps only the later batch, one row per window. Use it with fresh predictions keyed by batch. Both versions share the same records and reference pressures. Choose one version per analysis.
+
+| Test subset | Record groups | Historical rows | Deduplicated rows |
+| --- | ---: | ---: | ---: |
+| PPG-BP | 73 | 154 | 77 |
+| Ring-BP-Dynamic | 10 | 348 | 174 |
+
+<details>
+<summary>Commands for users with authorized copies of the data</summary>
+
+Place the test folders under `cohorts/`. From the repository root, check both versions and score the historical predictions without training a model.
+
+```bash
+python -m examples.check_tml_subsets --root cohorts
+python -m examples.evaluate_tml cohorts/ppg-bp-test/historical-test.parquet cohorts/ppg-bp-test/archive-predictions.parquet --scope subset --output ppg-historical.csv
+python -m examples.evaluate_tml cohorts/ring-bp-dynamic-test/historical-test.parquet cohorts/ring-bp-dynamic-test/archive-predictions.parquet --scope subset --output ring-historical.csv
+```
+
+For deduplicated evaluation, supply an authorized VitalDB feature table with saved assignments or [bring your own predictions](docs/tml-test-subsets.md). The example below fits a new model and requires a fresh output directory.
+
+```bash
+python -m examples.train_vitaldb cohorts/vitaldb.parquet runs/linear --tml --split original --model linear_regression --external cohorts/ppg-bp-test/deduplicated-test.parquet --external cohorts/ring-bp-dynamic-test/deduplicated-test.parquet
+python -m examples.evaluate_tml cohorts/ppg-bp-test/deduplicated-test.parquet runs/linear/ppg-bp.parquet --scope subset --output ppg-deduplicated.csv
+python -m examples.evaluate_tml cohorts/ring-bp-dynamic-test/deduplicated-test.parquet runs/linear/ring-bp-dynamic.parquet --scope subset --output ring-deduplicated.csv
+```
+
+</details>
+
+The original test subset contains 46 PPG-BP windows with all 30 predictors missing. They are retained in both versions. The paper used **both** saved partitions of each external dataset. Use [the paper's Table 10](https://doi.org/10.34133/hds.0511) for published results and identify test-only scores as separate analyses.
 
 ## Quickstart
 
@@ -71,6 +129,8 @@ Both figures preserve the recorded timing between channels. PPG amplitudes are i
 </details>
 
 ## Datasets
+
+See the [TML guide](docs/tml-test-subsets.md) for the original test partitions and how they differ from the complete external evaluations in the paper.
 
 The pipeline starts with aligned recordings. Supply the channels in the order shown below. Rates refer to the input after alignment. The repository includes waveform plots only. The example retrieves the underlying data from the original providers.
 

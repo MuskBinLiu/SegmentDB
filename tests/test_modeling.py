@@ -89,6 +89,76 @@ class ModelingTests(unittest.TestCase):
             predictions = out[out.target.eq(target)]
             np.testing.assert_allclose(predictions.label - predictions.prediction, shift)
 
+    def test_original_split_is_vitaldb_only_and_rejects_leakage(self):
+        from segmentdb.modeling import split_subjects
+
+        frame = _pulses()
+        with self.assertRaisesRegex(ValueError, "original_split"):
+            split_subjects(frame, split="original")
+        frame["original_split"] = np.where(frame.subject_id.eq("0"), "test", "train")
+        for seed in (0, 17):
+            train, test = split_subjects(frame, split="original", seed=seed)
+            self.assertTrue(train.equals(frame.dataset.eq("vitaldb") & frame.subject_id.ne("0")))
+            self.assertTrue(test.equals(~train))
+        for value, error in [(None, "original_split"), ("other", "original_split"),
+                             ("train", "both train and test")]:
+            frame.loc[0, "original_split"] = value
+            with self.assertRaisesRegex(ValueError, error):
+                split_subjects(frame, split="original")
+        frame["original_split"] = "train"
+        with self.assertRaisesRegex(ValueError, "both train and test"):
+            split_subjects(frame, split="original")
+
+    def test_tml_cli_preserves_batches_and_missing_predictors(self):
+        import pandas as pd
+
+        from examples.train_vitaldb import main
+        from segmentdb.modeling import PULSE_COLUMNS
+
+        frame = _pulses().drop(columns="subject_seg_id")
+        frame["AN"] = np.nan
+        vital = frame[frame.dataset.eq("vitaldb")].copy()
+        vital["original_split"] = np.where(vital.subject_id.astype(int) < 6, "train", "test")
+        vital.loc[vital.original_split.eq("test"), ["sbp", "dbp"]] = 500
+        external = frame[frame.dataset.eq("ppg-bp")].copy()
+        external["batch"] = ["earlier", "earlier", "later", "later"] * 2
+        external["original_split"] = np.where(external.subject_id.eq("0"), "train", "test")
+        external[["sbp", "dbp"]] = 600
+        missing = external.window_id.eq(0)
+        external.loc[missing, list(PULSE_COLUMNS[6:])] = -99999.0
+        external["HR"] = np.where(missing, "  ", "90")
+        external.loc[missing, "SEN"] = np.nan
+        ring = external[external.batch.eq("later")].assign(dataset="ring-bp-dynamic")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, data in (("vital", vital), ("ppg", external), ("ring", ring)):
+                data.to_parquet(root / name, index=False)
+            main([str(root / "vital"), str(root / "out"), "--tml", "--external",
+                  str(root / "ppg"), "--external", str(root / "ring")])
+            files = {p.name for p in (root / "out").iterdir()}
+            self.assertEqual(files, {"ppg-bp.parquet", "ring-bp-dynamic.parquet"})
+            for dataset, source in (("ppg-bp", external), ("ring-bp-dynamic", ring)):
+                out = pd.read_parquet(root / "out" / f"{dataset}.parquet")
+                keys = ["dataset", "subject_id", "window_id", "batch"]
+                self.assertEqual(list(out), [*keys, "model", "target", "prediction"])
+                self.assertEqual(out.prediction.dtype, np.float64)
+                self.assertEqual(len(out), 2 * len(source))
+                for target, expected in (("SBP", 104), ("DBP", 68)):
+                    rows = out[out.target.eq(target)]
+                    pd.testing.assert_frame_equal(rows[keys].reset_index(drop=True),
+                                                  source[keys].reset_index(drop=True))
+                    # Fully missing rows use the VitalDB train mean OS_area of 4.
+                    np.testing.assert_allclose(rows[rows.window_id.eq(0)].prediction, expected)
+
+    def test_tml_rejects_duplicate_keys_or_test_preprocessing(self):
+        from segmentdb.modeling import fit_predict
+
+        frame = _pulses().assign(batch="later")
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            fit_predict(frame, tml=True)
+        with self.assertRaisesRegex(ValueError, "training-only"):
+            fit_predict(frame, tml=True, subject_preprocessing=True)
+
     def test_subject_preprocessing_is_opt_in(self):
         from segmentdb.modeling import fit_predict
 
