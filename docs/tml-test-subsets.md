@@ -1,6 +1,6 @@
 # SegmentDB TML · PPG-BP and Ring-BP-Dynamic
 
-[中文说明](tml-test-subsets.zh-CN.md) · [Paper and Table 10](https://doi.org/10.34133/hds.0511) · [Code license](../LICENSE)
+[Chinese guide](tml-test-subsets.zh-CN.md) · [Paper and Table 10](https://doi.org/10.34133/hds.0511) · [Code license](../LICENSE)
 
 **Only code and documentation are published here.** Release of the PPG-BP and Ring-BP-Dynamic test subsets is pending authorization. Test records, archived predictions, training data and model weights are excluded. The traditional machine learning (TML) code covers 11 regression models and runs locally with Python 3.11. No Spark cluster is needed.
 

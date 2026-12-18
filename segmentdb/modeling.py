@@ -7,11 +7,11 @@ machine learning scripts. See the README for training and evaluation modes.
 import numpy as np
 
 
-# Spark 用记录编号区分同一人的不同记录。TML 的同一窗口可有两批特征，
-# 因此导出预测时要保留 batch，否则按窗口连接会把两批预测相互配错。
+# Spark distinguishes recordings within a subject. TML exports need the
+# batch key to pair each prediction with the correct features for a window.
 _KEYS = ("dataset", "subject_id", "subject_seg_id", "window_id")
 _TML_KEYS = ("dataset", "subject_id", "window_id", "batch")
-# 历史特征表用 HR 系列列名保存脉搏宽度。在这里统一改名，避免误读为心率。
+# The legacy HR columns store pulse widths. Rename them to avoid confusion with heart rate.
 _WIDTHS = {
     "HR": "PW", "HR_p075": "PW75", "HR_p025": "PW25", "S_p025": "SW25", "D_p05": "DW50",
 }
@@ -77,8 +77,8 @@ def pulse_predictors(frame):
     Rows with no observed predictors are retained, including both copies
     of such windows in historical PPG-BP.
     """
-    # 只取 30 个输入列，排除血压标签和各类编号。先处理缺失值，避免把
-    # -99999 带入差值计算，产生看似有效的收缩期时长 ST。
+    # Select only the 30 input features. Convert -99999 to NaN before
+    # subtraction so a missing width or duration cannot produce a spurious ST.
     values = _numeric(frame.loc[:, list(_FEATURES)]).rename(columns=_WIDTHS)
     values["ST"] = values["PW"] - values["DT"]
     return values
@@ -108,8 +108,8 @@ def split_subjects(frame, *, seed=0, split="seeded"):
         assigned = frame["original_split"]
         if not assigned[vital].isin(["train", "test"]).all():
             raise ValueError("Each VitalDB original_split must be train or test")
-        # 外部库也可能有自己的 train 标记。跨库实验只使用 VitalDB 训练，
-        # 所以必须同时判断数据来源和原始划分。
+        # External cohorts can have their own "train" rows. Only VitalDB
+        # training rows may contribute to the fitted model.
         train = vital & assigned.eq("train")
         test = vital & assigned.eq("test")
         if not train.any() or not test.any():
@@ -119,7 +119,7 @@ def split_subjects(frame, *, seed=0, split="seeded"):
         return train, ~train
     if split != "seeded":
         raise ValueError("split must be 'seeded' or 'original'")
-    # 固定受试者顺序，让同一种子下的划分不受 Parquet 读取顺序影响。
+    # Sort IDs so the seeded split is independent of Parquet row order.
     ids = sorted(subjects[vital].unique())
     if len(ids) < 2:
         raise ValueError("At least two VitalDB subjects are required")
@@ -129,7 +129,7 @@ def split_subjects(frame, *, seed=0, split="seeded"):
 
 
 def _regressor(name, seed):
-    """按模型名构造回归器。仅在选中对应模型时导入可选的提升树库。"""
+    """Build one regressor and import optional boosting libraries only as needed."""
     from sklearn.ensemble import AdaBoostRegressor, GradientBoostingRegressor, RandomForestRegressor
     from sklearn.linear_model import BayesianRidge, Lasso, LinearRegression
     from sklearn.neighbors import KNeighborsRegressor
@@ -147,7 +147,7 @@ def _regressor(name, seed):
         from catboost import CatBoostRegressor
 
         return CatBoostRegressor(random_seed=seed, verbose=False, allow_writing_files=False)
-    # Linear Regression 和 Lasso 独立拟合。Lasso 通过 L1 正则化约束系数。
+    # Fit ordinary least squares and Lasso separately. Only Lasso applies an L1 penalty.
     return {
         "linear_regression": LinearRegression(),
         "lasso_regression": Lasso(max_iter=2000),
@@ -219,20 +219,21 @@ def _search_stages(name):
 
 
 def _fit(name, x, y, seed, tune):
-    """在单个血压目标的训练行上拟合预处理和回归器，可选五折调参。"""
+    """Fit the pipeline for one BP target, optionally tuning it with five-fold CV."""
     from sklearn.base import clone
     from sklearn.impute import SimpleImputer
     from sklearn.model_selection import GridSearchCV
     from sklearn.pipeline import Pipeline
     from sklearn.preprocessing import MinMaxScaler
 
-    # 三个外部提升树库能直接处理缺失值。其余模型在训练折内拟合填补器，
-    # 即使某一列在该折全缺失也保留它，确保预测时特征维度和顺序一致。
+    # The three external boosting libraries handle missing values directly.
+    # Fit imputation inside each training fold for other models. Keep even
+    # fully missing columns so the feature layout stays consistent across folds.
     steps = []
     if name not in _BOOSTERS:
         steps.append(("impute", SimpleImputer(keep_empty_features=True)))
     if name == "knn":
-        # 近邻按距离选样本，先缩放各列以减小量纲差异的影响。
+        # Scale features so large numeric ranges do not dominate neighbor distances.
         steps.append(("scale", MinMaxScaler()))
     model = Pipeline([*steps, ("regressor", _regressor(name, seed))])
     if tune:
@@ -246,8 +247,8 @@ def _fit(name, x, y, seed, tune):
             )
         elif name == "catboost":
             search_model.set_params(regressor__eval_metric="MAE")
-        # 与历史脚本一致，五折在训练行上划分。同一受试者可能跨折，
-        # 但外部数据和留出的 VitalDB 受试者都不参与搜索。
+        # As in the original scripts, split training rows into five folds.
+        # A subject can span folds. Tuning excludes all held-out subjects.
         for stage in _search_stages(name):
             space = {"regressor__" + key: values for key, values in stage.items()}
             scoring = "neg_mean_squared_error" if name == "knn" else "neg_mean_absolute_error"
@@ -264,8 +265,8 @@ def _fit(name, x, y, seed, tune):
                     search_model, space, cv=5, scoring=scoring, refit=False, error_score="raise",
                 )
             search.fit(x, y)
-            # XGBoost 的下一轮沿用前一轮的最优参数。最终模型只继承搜索
-            # 选出的参数，避免把搜索阶段临时固定的配置带入最终拟合。
+            # Carry the best settings into the next XGBoost stage. Copy only
+            # the tuned parameters to the final model to preserve its other defaults.
             search_model.set_params(**search.best_params_)
             model.set_params(**search.best_params_)
     return model.fit(x, y)
@@ -277,8 +278,8 @@ def _subject_predict(model, x, keys, name):
 
     output = np.empty(len(x))
     for indices in keys.groupby(["dataset", "subject_id"], observed=True).indices.values():
-        # 此兼容模式使用整个测试受试者的特征分布，只重新拟合预处理步骤。
-        # 最后一步的回归器始终沿用训练结果，TML 导出禁用此模式。
+        # Legacy mode refits only the transforms on all rows of one test subject.
+        # The trained regressor stays fixed. TML exports disable this mode.
         transform = clone(model[:-1])
         if name == "knn":
             transform.set_params(impute__strategy="constant", impute__fill_value=0)
@@ -306,7 +307,7 @@ def fit_predict(frame, *, model="linear_regression", seed=0, tune=False,
     if tml:
         if subject_preprocessing:
             raise ValueError("TML exports require training-only preprocessing")
-        # TML 文件仅供跨库评估。VitalDB 留出组仍参与划分校验，导出时排除。
+        # Validate the VitalDB split above, then export only external predictions.
         test = frame["dataset"].ne("vitaldb")
         if not test.any() or "batch" not in frame:
             raise ValueError("TML export requires external rows with a batch column")
@@ -317,13 +318,13 @@ def fit_predict(frame, *, model="linear_regression", seed=0, tune=False,
             raise ValueError("Missing window_id or duplicate external window within a batch")
     features = pulse_predictors(frame)
     outputs = []
-    # 两个目标分别筛选训练标签。缺一项血压时，另一项仍可用于训练。
+    # A missing SBP label still leaves the row eligible for DBP training and vice versa.
     for target in ("sbp", "dbp"):
         labels = _numeric(frame[target])
         valid = labels.notna()
         fit = train & valid
-        # TML 先为所有外部行生成预测，交给评估脚本按键匹配标签。
-        # 这样缺失特征的窗口也不会被静默删除，历史两批仍可逐行核对。
+        # Predict every external row in TML mode, including windows with missing
+        # features. The evaluator matches labels by window and batch.
         held_out = test if tml else test & valid
         if not fit.any() or not held_out.any():
             raise ValueError(f"Expected valid {target} labels in both training and test data")

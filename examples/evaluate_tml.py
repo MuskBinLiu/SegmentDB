@@ -54,7 +54,10 @@ def _check_keys(frame, dataset, key, extra=()):
 
 
 def _check_cohort(frame, scope, key):
-    """核对记录组划分和每个窗口的标签，返回库名及跨批次的唯一窗口数。"""
+    """Validate subject splits and window labels.
+
+    Return the dataset name and the number of distinct windows across batches.
+    """
     if frame.empty or not frame["dataset"].isin(_PAPER).all():
         raise ValueError("Expected observations from ppg-bp or ring-bp-dynamic")
     dataset = frame["dataset"].iat[0]
@@ -67,12 +70,13 @@ def _check_cohort(frame, scope, key):
     windows = frame.groupby(["subject_id", "window_id"], observed=True)
     if windows[["sbp", "dbp"]].nunique().gt(1).any().any():
         raise ValueError("BP labels must agree across batches for each window")
-    # 批次名和键的唯一性已在 _check_keys 中验证，两行就意味着 earlier 和 later 各一行。
+    # _check_keys validates batch names and uniqueness, so two rows per
+    # window guarantee one observation from each batch.
     if scope == "paper" or key == "prediction_slot":
         if not windows.size().eq(2).all():
             raise ValueError("Paper scope and archived predictions require both batches of every window")
     if scope == "paper":
-        # 表 10 在外部库的 train 和 test 两个分区上评估。两者均未参与 VitalDB 模型训练。
+        # Table 10 evaluates both external splits. Training used VitalDB alone.
         for split, (subjects, count) in _PAPER[dataset].items():
             part = frame[frame["original_split"].eq(split)]
             if part["subject_id"].nunique() != subjects or len(part) != 2 * count:
@@ -82,7 +86,11 @@ def _check_cohort(frame, scope, key):
 
 
 def _scores(actual, predicted):
-    """按记录组计算误差。正 ME 表示高估，SDE 沿用总体标准差（分母为组内行数）。"""
+    """Score one subject. Positive ME indicates overestimation.
+
+    SDE follows the original implementation and uses the population standard
+    deviation of this subject's prediction errors (ddof=0).
+    """
     error = predicted - actual
     # NumPy reports NaN for zero variance. Avoid its singleton covariance warning.
     with np.errstate(invalid="ignore", divide="ignore"):
@@ -92,7 +100,7 @@ def _scores(actual, predicted):
 
 
 def _compare(scores, reference):
-    """按表 10 的显示精度比较汇总值，保留本次计算值和发表值。"""
+    """Compare scores at the precision of Table 10 and retain both sets of values."""
     reference = reference.loc[
         reference["dataset"].eq(scores["dataset"].iat[0]) & reference["model"].isin(scores["model"]),
         [*_REFERENCE_KEY, "value"],
@@ -100,7 +108,7 @@ def _compare(scores, reference):
     if reference.duplicated(_REFERENCE_KEY).any():
         raise ValueError("Duplicate Table 10 reference key")
     result = scores.merge(reference, on=_REFERENCE_KEY, how="left", validate="one_to_one")
-    # 表 10 未报告 PPG-BP 的相关系数，比较结果留空，以免误记为不匹配。
+    # Leave the comparison blank for PPG-BP because Table 10 omits its R value.
     omitted = result["dataset"].eq("ppg-bp") & result["metric"].eq("R")
     _check_numbers(result.loc[~omitted], ["reference"])
     result["reference"] = result["reference"].mask(omitted)
@@ -138,8 +146,9 @@ def evaluate(observations, predictions, *, scope, reference=None):
         raise ValueError("Each model must supply both SBP and DBP")
 
     if key == "prediction_slot":
-        # 归档的 0/1 只记录行序，无法辨认哪一行对应 later。两批标签相同，
-        # 因此可以把同一窗口的标签配给两个预测，但不能据此给去重版打分。
+        # Both slots share the same window labels. Slots 0 and 1 preserve
+        # row order alone, so we cannot pick the later prediction to score
+        # the deduplicated version.
         labels = observations[[*_WINDOW, "sbp", "dbp"]].drop_duplicates()
         observations = labels.merge(pd.DataFrame({"prediction_slot": [0, 1]}), how="cross")
     subjects = observations.groupby("subject_id", observed=True).indices
@@ -148,14 +157,15 @@ def evaluate(observations, predictions, *, scope, reference=None):
     for (model, target), group in predictions.groupby(["model", "target"], observed=True):
         if scope == "paper" and len(group) != len(keys):
             raise ValueError("Paper predictions must cover exactly the observation keys")
-        # 按窗口和批次（或归档行序）对齐。子集评估允许多余预测，缺一条则报错。
+        # Align by window and batch or slot. Reindexing drops extra predictions
+        # in subset mode and exposes missing predictions as NaN.
         aligned = group.set_index([*_WINDOW, key])["prediction"].reindex(keys)
         if aligned.isna().any():
             raise ValueError(f"Missing {model} {target} prediction for a selected observation")
         actual = observations[target.lower()].to_numpy(dtype=float)
         predicted = aligned.to_numpy(dtype=float)
-        # 先组内算指标，再对记录组等权平均，避免窗口较多的组占更大权重。
-        # 相关系数无定义时，count 和 mean 都会跳过该组，其他指标仍可计入。
+        # Give each subject equal weight regardless of window count. If R is
+        # undefined, count and mean skip that subject for R alone.
         scores = pd.DataFrame([_scores(actual[i], predicted[i]) for i in subjects.values()])
         for metric, values in scores.items():
             rows.append(dict(

@@ -5,7 +5,9 @@ from scipy import signal
 
 from .features import describe_segment
 from .pulse import describe_pulse
-# 保留原有导入路径。TML 可直接从 sources 读取数据源定义，无需加载信号处理模块。
+
+# Re-export the original names here. TML can import sources directly without
+# loading the signal processing modules.
 from .sources import SOURCES, Source
 
 

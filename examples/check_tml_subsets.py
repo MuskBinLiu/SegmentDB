@@ -26,7 +26,7 @@ def _read(folder, name):
 
 
 def _load_tables(folder, dataset):
-    """对照清单核验四个文件的摘要，读取三张 Parquet 表并核对列名与规模。"""
+    """Verify four file hashes and check column names and counts in all three tables."""
     manifest = json.loads(_read(folder, "manifest.json"))
     if (not isinstance(manifest, dict) or manifest.get("schema_version") != 1
             or manifest.get("dataset") != dataset):
@@ -61,10 +61,11 @@ def _load_tables(folder, dataset):
 
 
 def _check_archive(predictions, later, dataset):
-    """以 later 的唯一窗口为基准，检查每个模型、每个血压目标是否都有两条归档预测。"""
+    """Check both prediction slots for each window, model and BP target."""
     tml._check_keys(predictions, dataset, "prediction_slot", ("model", "target"))
     tml._check_numbers(predictions, ["prediction"])
-    # 上面已排除重复键。再核对总行数和各列的取值范围，就能发现缺失组合。
+    # With unique keys, the expected row count and valid key values guarantee
+    # full coverage of the distinct windows in the later batch.
     expected = len(later) * len(MODELS) * len(tml._TARGETS) * 2
     windows = pd.MultiIndex.from_frame(later[tml._WINDOW])
     keys = pd.MultiIndex.from_frame(predictions[tml._WINDOW])
@@ -80,7 +81,7 @@ def check_subset(root, dataset):
         raise ValueError("Unknown test dataset")
     tables = _load_tables(Path(root).resolve() / f"{dataset}-test", dataset)
     historical = tables[_HISTORICAL]
-    # 先要求历史版的每个窗口都包含两批，再单独核对是否只保留了原始测试分区。
+    # Require both batches per historical window, then check the test split separately.
     actual, windows = tml._check_cohort(historical, "subset", "prediction_slot")
     groups = historical["subject_id"].nunique()
     if actual != dataset or (groups, windows) != tml._PAPER[dataset]["test"]:
@@ -89,8 +90,9 @@ def check_subset(root, dataset):
         raise ValueError("Expected original_split test only")
     if not historical["subject_id"].equals(historical["subject_seg_id"]):
         raise ValueError("Expected identical record group codes")
-    # 两批的脉搏特征可能不同。按窗口键排序后逐列比较，确保去重版完整保留
-    # later 批次的特征、缺失值和标签，不受文件行序影响。
+    # Pulse features can differ between batches. Sort by window to compare
+    # every feature, missing value and label with the later batch, regardless
+    # of the order in which the files were written.
     later = historical.loc[historical["batch"].eq("later")]
     single = tables[_DEDUPLICATED][historical.columns]
     later = later.sort_values(tml._WINDOW, ignore_index=True)

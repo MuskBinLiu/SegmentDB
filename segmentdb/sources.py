@@ -4,7 +4,7 @@ from typing import NamedTuple
 
 
 class Source(NamedTuple):
-    """各数据源对齐后的采样率（Hz）、通道顺序和单个窗口的采样点数。"""
+    """Sampling rate in Hz, channel order and samples per window after alignment."""
 
     fs: int
     columns: tuple[str, ...]

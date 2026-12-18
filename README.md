@@ -4,9 +4,11 @@
 
 ### Cuffless blood pressure estimation across six datasets
 
-**TML source code** · [11 regression models](segmentdb/modeling.py) · [Train](examples/train_vitaldb.py) · [Evaluate](examples/evaluate_tml.py) · [Check subsets](examples/check_tml_subsets.py) · [中文运行说明](docs/tml-test-subsets.zh-CN.md)
+**Traditional machine learning (TML)** · [11 regression models](segmentdb/modeling.py) · [Train](examples/train_vitaldb.py) · [Evaluate](examples/evaluate_tml.py) · [Check subsets](examples/check_tml_subsets.py)
 
-The PPG-BP and Ring-BP-Dynamic test subsets are pending authorization. This repository includes no test records, archived predictions or model weights. [Run the synthetic checks](#tml-code-and-test-subsets)
+[English guide](docs/tml-test-subsets.md) · [Chinese guide](docs/tml-test-subsets.zh-CN.md) · [Run the synthetic checks](#tml-code-and-test-subsets)
+
+Release of the PPG-BP and Ring-BP-Dynamic test subsets is pending authorization. This repository includes no test records, archived predictions or model weights.
 
 [![Paper PDF](https://img.shields.io/badge/Paper-PDF-b31b1b?style=flat-square)](https://pmc-oa-opendata.s3.amazonaws.com/PMC13875008.1/PMC13875008.1.pdf) [![Journal Health Data Science](https://img.shields.io/badge/Journal-Health_Data_Science-1f6feb?style=flat-square)](https://doi.org/10.34133/hds.0511) [![Full text on PubMed Central](https://img.shields.io/badge/Full_text-PubMed_Central-087e78?style=flat-square)](https://pmc.ncbi.nlm.nih.gov/articles/PMC13875008/) [![Citation BibTeX](https://img.shields.io/badge/Citation-BibTeX-6741b3?style=flat-square)](#citation)
 
@@ -43,9 +45,9 @@ python -m pip install .
 
 ## TML code and test subsets
 
-**[TML guide](docs/tml-test-subsets.md) · [中文运行说明](docs/tml-test-subsets.zh-CN.md)** · [Paper](https://doi.org/10.34133/hds.0511)
+**[TML guide](docs/tml-test-subsets.md)** · [Chinese guide](docs/tml-test-subsets.zh-CN.md) · [Paper](https://doi.org/10.34133/hds.0511)
 
-The traditional machine learning (TML) pipeline fits separate models for systolic and diastolic blood pressure. The 11 regressors share one training pipeline, including Linear Regression, Lasso and CatBoost.
+All 11 regressors, including Linear Regression, Lasso and CatBoost, share a training pipeline. For each regressor, the pipeline fits separate models for systolic and diastolic blood pressure.
 
 | Source | Where to start |
 | --- | --- |
