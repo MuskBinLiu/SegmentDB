@@ -10,10 +10,10 @@
 
 <picture>
   <source media="(max-width: 680px)" srcset="./assets/segmentdb-mobile.svg">
-  <img src="./assets/segmentdb.svg" width="100%" alt="Six datasets supply PPG and blood pressure signals. SegmentDB processes windows at 100 Hz, extracts signal and pulse features, and applies dataset-specific quality thresholds from Table 4.">
+  <img src="./assets/segmentdb.svg" width="100%" alt="SegmentDB processes six datasets at 100 Hz. Four-second PPG and arterial pressure excerpts from MIMIC-III and VitalDB appear alongside extracted feature groups and recommended PPG quality thresholds.">
 </picture>
 
-<sub>SegmentDB pairs photoplethysmography (PPG) with blood pressure measurements in 30-second windows, except for the 2.1-second PPG-BP clips. The waveforms are illustrative. The chart shows the minimum PPG signal-to-noise ratios from <a href="#spark-pipeline">Table 4</a>.</sub>
+<sub>Recorded PPG and arterial pressure from <a href="https://physionet.org/content/mimic3wdb/1.0/39/3981728/">MIMIC-III</a> (Moody et al., <a href="https://opendatacommons.org/licenses/odbl/1-0/">ODbL 1.0</a>) and <a href="https://vitaldb.net/dataset/">VitalDB</a> (Lee et al., <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>). Each trace shows four seconds resampled to 100 Hz and scaled separately for display. <a href="#quickstart">Reproduce the waveforms</a> · <a href="#spark-pipeline">Table 4 thresholds</a></sub>
 
 **[Paper](https://doi.org/10.34133/hds.0511)** · **[Full text](https://pmc.ncbi.nlm.nih.gov/articles/PMC13875008/)** · **[Source code](segmentdb/)**
 
@@ -39,22 +39,40 @@ python -m pip install .
 
 ## Quickstart
 
-Process one synthetic 30-second window in VitalDB format. The example estimates median systolic and diastolic pressures from the peaks and valleys of the arterial blood pressure (ABP) waveform.
+The [example](examples/real_signals.py) downloads two public recordings into memory, then processes one 30-second window from each. It pairs photoplethysmography (PPG) with arterial blood pressure (ABP) and reports median systolic and diastolic pressures from the ABP peaks and valleys.
 
-```python
-import numpy as np
-from segmentdb.preprocessing import process_window
-
-t = np.arange(3000) / 100
-ppg = np.cos(2 * np.pi * t)
-abp = 100 + 20 * ppg
-row = process_window("vitaldb", ppg, abp)
-print(row["sbp_median"], row["dbp_median"])  # 120.0 80.0
+```bash
+python -m pip install "pyarrow>=14,<18" matplotlib
+python examples/real_signals.py --plot
 ```
+
+![Measured PPG and ABP from seconds 15 to 19 of the MIMIC-III and VitalDB windows. The pressure axes share a scale in mmHg.](assets/recordings.png)
+
+The figure shows seconds 15–19 of each window. The medians below use all 30 seconds. Omit `--plot` to run on a server without a display.
+
+```text
+mimic-iii  SBP 123.6  DBP 45.5 mmHg
+vitaldb  SBP 153.1  DBP 61.5 mmHg
+```
+
+<details>
+<summary><b>Waveform sources, processing and licenses</b></summary>
+
+| Source | Channels | Window relative to source | Processing |
+|:--|:--|:--|:--|
+| [MIMIC-III Waveform Database v1.0](https://physionet.org/content/mimic3wdb/1.0/39/3981728/) | `PLETH`, `ABP` | 20–50 s from the start of segment `3981728_0018` | Apply the [WFDB calibration](https://physionet.org/files/mimic3wdb/1.0/39/3981728/3981728_0018.hea), then resample from 125 to 100 Hz in SegmentDB. |
+| [VitalDB Open Dataset](https://api.vitaldb.net/) | `SNUADC/PLETH`, `SNUADC/ART` | 3210–3240 s from the common start of the two tracks in case 1 | Apply each block's gain and bias, resample from 500 to 100 Hz with a polyphase filter and trim two seconds of padding on each side. |
+
+Both figures preserve the recorded timing between channels. PPG amplitudes are in device-specific units. The two windows meet the Table 4 quality thresholds and serve as reproducible examples. Their inclusion in the study cohort has not been verified.
+
+- MIMIC-III waveforms come from [Moody et al. (2020)](https://doi.org/10.13026/c2607m), available under the [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Related references include [Johnson et al. (2016)](https://doi.org/10.1038/sdata.2016.35), the [parent database](https://doi.org/10.13026/C2XW26) and [PhysioNet](https://doi.org/10.1038/s44360-026-00096-z).
+- VitalDB waveforms are adapted from [Lee et al. (2022)](https://doi.org/10.1038/s41597-022-01411-5) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+</details>
 
 ## Datasets
 
-The pipeline starts with aligned recordings. Supply the channels in the order shown below. Rates refer to the input after alignment. The repository contains no recordings or patient identifiers.
+The pipeline starts with aligned recordings. Supply the channels in the order shown below. Rates refer to the input after alignment. The repository includes waveform plots only. The example retrieves the underlying data from the original providers.
 
 | Dataset | Argument | Input rate | Signal columns |
 |:--|:--|--:|:--|
