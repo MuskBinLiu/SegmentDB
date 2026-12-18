@@ -2,7 +2,51 @@
 
 [English](tml-test-subsets.md) · [论文与表 10 发表值](https://doi.org/10.34133/hds.0511) · [代码许可证](../LICENSE)
 
-**当前仅公开代码和文档。** PPG-BP 和 Ring-BP-Dynamic 的测试子集待授权后再发布。仓库不含测试记录、归档预测、训练数据或模型权重。项目提供 11 种传统机器学习（TML）回归模型的代码，可在 Python 3.11 本地环境运行，无需 Spark、Hadoop 或 GPU。
+项目提供 **PPG-BP 原始划分、选片和选搏规则、处理代码**。原始数据由使用者自行下载。仓库不含逐条观测、归档预测、模型权重或 Ring-BP-Dynamic 划分。生成特征表无需 Spark、Hadoop、GPU 或模型训练。
+
+## 从公开原库生成 PPG-BP 两个版本
+
+1. 打开 [Figshare 的 PPG-BP 第 5 版](https://doi.org/10.6084/m9.figshare.5459299.v5)，单独下载 [PPG-BP Database.zip](https://ndownloader.figshare.com/files/9441097)。保留原始 ZIP。整页文件合并下载或重新压缩会导致校验失败。
+2. 在项目根目录用 Python 3.11 执行以下命令，把路径改成本机 ZIP 所在位置。安装依赖后可断网运行。
+
+```bash
+python -m pip install -e ".[ppgbp]"
+python -m examples.replay_ppgbp "/path/to/PPG-BP Database.zip"
+```
+
+默认生成原始测试分区。若需论文使用的完整外部评估集，可另外执行以下命令。重复运行同一范围时，用 `--root 新目录` 避免覆盖已有结果。
+
+```bash
+python -m examples.replay_ppgbp "/path/to/PPG-BP Database.zip" --scope paper
+```
+
+| 输出目录 | 记录组 | 历史复现版 | 去重版 | 30 项输入全缺失的窗口 |
+| --- | ---: | --- | --- | ---: |
+| `cohorts/ppg-bp-test/` | 73 | `historical-test.parquet`，154 行 | `deduplicated-test.parquet`，77 行 | 46 |
+| `cohorts/ppg-bp-paper/` | 219 | `historical-external.parquet`，452 行 | `deduplicated-external.parquet`，226 行 | 133 |
+
+[生成脚本](../examples/replay_ppgbp.py)验证源文件和划分的 SHA-256，按历史四位小数精度对窗口键、分区、批次、血压、缺失值及全部特征做整表校验，检查去重版与较新批次逐列相等。两个文件写入后会再读回核对，目录中的 `replay.json` 记录校验值和数量。验证环境为 Python 3.11、NumPy 1.26.4、SciPy 1.14.1、pandas 2.2.3、PyArrow 17.0.0 和 openpyxl 3.1.5。
+
+### 如何还原原始划分和两批特征
+
+- [划分文件](../splits/ppg-bp-v5.json)按原始表中数值型 `subject_ID` 升序排列，从 1 开始计数。`test_positions` 保存原始 73 个测试组的位置，剩下 146 个属于原始训练分区。历史脚本没有固定随机种子。论文训练只使用 VitalDB，PPG-BP 的两个分区均用于外部评估。
+- `last_clip` 依次保存每组最后保留的片段序号，范围为 1 至 3。[信号处理代码](../segmentdb/ppgbp.py)将 2,100 个采样点重采样到 210 点，平滑后检测波谷，用三次样条去除基线。早期片段的样条节点不足时，旧程序保留一行空特征并继续尝试后续片段。测试分区因此多出 4 个窗口，完整外部库多出 7 个窗口。
+- 旧程序遇到两个候选脉搏时会随机选取。`second_choice_positions` 标记需要选第二个候选的位置。完整外部库中有 37 个双候选末片段未通过筛选，旧档未保存当时的随机选择。取第一个候选可以复现全部拒绝结果，无法据此恢复原始随机序列。
+- 两批共用选中的代表脉搏。早期批次按完整精度统计振幅分布，较新批次先将振幅保留两位小数，再计算 Hx 与 SEN。两版均保留选搏失败的窗口。已按组和窗口核对历史档案中的批次、划分、血压和全部 30 个特征。
+
+### 评估本地生成的文件
+
+本地生成的分组编号来自公开记录的排序位置，窗口编号为原始片段序号减一。持有原库的人可以据此关联原表。请将 ZIP、生成的特征和预测文件保留在本地。这里的编号与单独归档包的随机编号不同，不能直接套用归档预测。生成特征表本身不会产生论文预测值或表 10 的分数。
+
+如果另有获准使用并带原始分区的 VitalDB 特征表，可以只对本地生成的 PPG-BP 去重版运行以下示例。
+
+```bash
+python -m pip install -e ".[models,ppgbp]"
+python -m examples.train_vitaldb cohorts/vitaldb.parquet runs/ppg-local --tml --split original --model linear_regression --external cohorts/ppg-bp-test/deduplicated-test.parquet
+python -m examples.evaluate_tml cohorts/ppg-bp-test/deduplicated-test.parquet runs/ppg-local/ppg-bp.parquet --scope subset
+```
+
+复核历史双批次时，将两条命令中的特征文件都换成 `historical-test.parquet`，使用新输出目录。按论文完整范围评估时，改用 `cohorts/ppg-bp-paper/historical-external.parquet`，评估参数改成 `--scope paper`。单批次均使用 `--scope subset`。
 
 ## 从哪里读代码
 
@@ -31,13 +75,16 @@
 在有 `pyproject.toml` 的项目根目录运行。建议使用独立的 Python 3.11 环境。只有源码也能运行以下合成数据测试。
 
 ```bash
-python -m pip install -e ".[models]"
+python -m pip install -e ".[models,ppgbp]"
+python -m unittest discover -s tests -p "test_replay_ppgbp.py"
 python -m unittest discover -s tests -p "test_modeling.py"
 python -m unittest discover -s tests -p "test_evaluate_tml.py"
 python -m unittest discover -s tests -p "test_check_tml_subsets.py"
 ```
 
-后续示例需要另行获得授权的数据。已有测试包的用户可将其解压到项目根目录下的 `cohorts/`，保留以下目录结构。
+## 单独校验含归档预测的完整测试包
+
+本地从公开 ZIP 生成的表已经自动校验，跳过本节。以下步骤仅适用于另行获得授权、带有配套预测和汇总文件的完整测试包。请将其解压到另一份项目的 `cohorts/` 或使用不同的根目录，保留以下结构。
 
 ```text
 cohorts/

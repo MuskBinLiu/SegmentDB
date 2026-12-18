@@ -10,12 +10,10 @@ from functools import partial
 
 import numpy as np
 from scipy import signal
-from pyspark.sql import functions as F, types as T
 
 from .features import FEATURE_TYPES, band_pass_filter, describe_segment
 from .preprocessing import SOURCES
 from .pulse import pulse_features, select_pulse
-from .segmentation import channel_names, segment_schema
 
 
 _WIDTHS = (0.1, 0.25, 0.33, 0.5, 0.66, 0.75)
@@ -68,6 +66,8 @@ def _encode(values):
 
 
 def _pulse_fields(dataset):
+    from .segmentation import channel_names
+
     fields = {
         "ppg_rep_pulse": str,
         "ppg_similiar_pulse_idxs": str,  # Preserve the original column spelling.
@@ -89,6 +89,8 @@ def _pulse_fields(dataset):
 
 
 def _representatives(records, *, dataset, fields):
+    from .segmentation import channel_names
+
     short = dataset == "ppg-bp"
     for record in records:
         channels = {}
@@ -121,6 +123,8 @@ def _representatives(records, *, dataset, fields):
 
 
 def _windows(frame, dataset, partitions):
+    from pyspark.sql import functions as F
+
     if dataset not in SOURCES:
         raise ValueError(f"Unknown dataset {dataset!r}")
     windows = frame.where(F.col("dataset") == dataset)
@@ -143,6 +147,8 @@ def extract_pulses(segments, dataset, *, partitions=None):
     uses dB, and ppg_snr_linear retains the Spark job's original ratio.
     Failed selection leaves the window in this table with a null pulse.
     """
+    from .segmentation import segment_schema
+
     windows = _windows(segments, dataset, partitions)
     schema = segment_schema(dataset)
     windows = windows.select(*schema.names)
@@ -384,6 +390,8 @@ def extract_pulse_features(pulses, dataset, *, partitions=None):
     For the original single-source PWA files, supply the dataset explicitly.
     A missing subject_id remains null until a mapping is provided.
     """
+    from pyspark.sql import functions as F, types as T
+
     if "dataset" not in pulses.columns:
         pulses = pulses.withColumn("dataset", F.lit(dataset))
     if "subject_id" not in pulses.columns:

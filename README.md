@@ -8,7 +8,9 @@
 
 [English guide](docs/tml-test-subsets.md) · [Chinese guide](docs/tml-test-subsets.zh-CN.md) · [Run the synthetic checks](#tml-code-and-test-subsets)
 
-Release of the PPG-BP and Ring-BP-Dynamic test subsets is pending authorization. This repository includes no test records, archived predictions or model weights.
+**[Rebuild PPG-BP locally](#rebuild-ppg-bp-locally)** · [Original split and selection rules](splits/ppg-bp-v5.json) · [Processing code](segmentdb/ppgbp.py)
+
+Download the PPG-BP source data directly from its authors. This repository excludes the clinical tables, archived predictions, model weights and Ring-BP-Dynamic split.
 
 [![Paper PDF](https://img.shields.io/badge/Paper-PDF-b31b1b?style=flat-square)](https://pmc-oa-opendata.s3.amazonaws.com/PMC13875008.1/PMC13875008.1.pdf) [![Journal Health Data Science](https://img.shields.io/badge/Journal-Health_Data_Science-1f6feb?style=flat-square)](https://doi.org/10.34133/hds.0511) [![Full text on PubMed Central](https://img.shields.io/badge/Full_text-PubMed_Central-087e78?style=flat-square)](https://pmc.ncbi.nlm.nih.gov/articles/PMC13875008/) [![Citation BibTeX](https://img.shields.io/badge/Citation-BibTeX-6741b3?style=flat-square)](#citation)
 
@@ -43,6 +45,27 @@ cd SegmentDB
 python -m pip install .
 ```
 
+## Rebuild PPG-BP locally
+
+Download **PPG-BP Database.zip** from [Liang et al. on Figshare, version 5](https://doi.org/10.6084/m9.figshare.5459299.v5). Select the [individual ZIP file](https://ndownloader.figshare.com/files/9441097) and leave it compressed. Run the following commands from the repository root with Python 3.11, replacing the path with your local copy.
+
+```bash
+python -m pip install -e ".[ppgbp]"
+python -m examples.replay_ppgbp "/path/to/PPG-BP Database.zip"
+```
+
+The [offline builder](examples/replay_ppgbp.py) verifies the input and the reconstructed feature values. It writes both versions and a verification report under `cohorts/ppg-bp-test/`. No Spark, server access or model training is required.
+
+| Output | Rows | What it contains |
+| --- | ---: | --- |
+| `historical-test.parquet` | 154 | Both feature batches for each of 77 windows from the 73 saved test groups |
+| `deduplicated-test.parquet` | 77 | Only the later batch of the same windows |
+| `replay.json` | | Input, split and output checksums, feature names and counts |
+
+For the **complete external cohort** used in the paper, add `--scope paper`. This includes both saved partitions and writes 452 historical rows and 226 deduplicated rows to `cohorts/ppg-bp-paper/`. The paper reports scores for the full historical cohort. Rebuilding features alone does not reproduce the original predictions.
+
+The split uses positions in the public dataset. Anyone with the source ZIP can link them to source records. Keep generated files local. See the [reconstruction notes](docs/tml-test-subsets.md#rebuild-ppg-bp-from-figshare) for selection rules, validation and scoring.
+
 ## TML code and test subsets
 
 **[TML guide](docs/tml-test-subsets.md)** · [Chinese guide](docs/tml-test-subsets.zh-CN.md) · [Paper](https://doi.org/10.34133/hds.0511)
@@ -59,7 +82,8 @@ All 11 regressors, including Linear Regression, Lasso and CatBoost, share a trai
 Run these checks from the repository root with Python 3.11. They use synthetic data and require no clinical records, weights or Spark cluster.
 
 ```bash
-python -m pip install -e ".[models]"
+python -m pip install -e ".[models,ppgbp]"
+python -m unittest discover -s tests -p "test_replay_ppgbp.py"
 python -m unittest discover -s tests -p "test_modeling.py"
 python -m unittest discover -s tests -p "test_evaluate_tml.py"
 python -m unittest discover -s tests -p "test_check_tml_subsets.py"
@@ -67,7 +91,7 @@ python -m unittest discover -s tests -p "test_check_tml_subsets.py"
 
 ### Test data and evaluation
 
-Both data packages are pending authorization. The counts below describe the original **test** partition. The historical version keeps both feature batches per window for scoring archived predictions. The deduplicated version keeps only the later batch, one row per window. Use it with fresh predictions keyed by batch. Both versions share the same records and reference pressures. Choose one version per analysis.
+The counts below describe the original **test** partition. Both versions share the same windows and reference pressures. Use one version per analysis. Locally reconstructed PPG-BP tables require fresh predictions with matching window and batch keys. The separate archive checks below apply only to users who have a complete, authorized archive with matching prediction files.
 
 | Test subset | Record groups | Historical rows | Deduplicated rows |
 | --- | ---: | ---: | ---: |
@@ -75,7 +99,7 @@ Both data packages are pending authorization. The counts below describe the orig
 | Ring-BP-Dynamic | 10 | 348 | 174 |
 
 <details>
-<summary>Commands for users with authorized copies of the data</summary>
+<summary>Commands for authorized archives with matching saved predictions</summary>
 
 Place the test folders under `cohorts/`. From the repository root, check both versions and score the historical predictions without training a model.
 

@@ -2,7 +2,53 @@
 
 [Chinese guide](tml-test-subsets.zh-CN.md) · [Paper and Table 10](https://doi.org/10.34133/hds.0511) · [Code license](../LICENSE)
 
-**Only code and documentation are published here.** Release of the PPG-BP and Ring-BP-Dynamic test subsets is pending authorization. Test records, archived predictions, training data and model weights are excluded. The traditional machine learning (TML) code covers 11 regression models and runs locally with Python 3.11. No Spark cluster is needed.
+The repository includes the **PPG-BP split, selection rules and processing code**. Download the source separately. No generated tables, archived predictions, model weights or Ring-BP-Dynamic split are included. All steps below run on a CPU with Python 3.11.
+
+## Rebuild PPG-BP from Figshare
+
+1. Visit [PPG-BP Database v5](https://doi.org/10.6084/m9.figshare.5459299.v5). Download [PPG-BP Database.zip](https://ndownloader.figshare.com/files/9441097) as an individual file. Leave it compressed. The script validates the original file's SHA-256 and rejects repacked copies and the combined Figshare download.
+2. Run the following from the repository root. Replace the path with the location of your ZIP. After installing the dependencies you can run the builder offline.
+
+```bash
+python -m pip install -e ".[ppgbp]"
+python -m examples.replay_ppgbp "/path/to/PPG-BP Database.zip"
+```
+
+The default test output is `cohorts/ppg-bp-test/`. Use a fresh `--root` directory for a second run. To include **both** external partitions in a separate directory, use the following command.
+
+```bash
+python -m examples.replay_ppgbp "/path/to/PPG-BP Database.zip" --scope paper
+```
+
+| Directory | Groups | Historical file | Later batch only | Windows missing all 30 inputs |
+| --- | ---: | --- | --- | ---: |
+| `cohorts/ppg-bp-test/` | 73 | `historical-test.parquet` (154 rows) | `deduplicated-test.parquet` (77 rows) | 46 |
+| `cohorts/ppg-bp-paper/` | 219 | `historical-external.parquet` (452 rows) | `deduplicated-external.parquet` (226 rows) | 133 |
+
+The [builder](../examples/replay_ppgbp.py) checks a canonical digest of all historical keys, split assignments, labels and features at the archived four-decimal precision. It checks that the deduplicated table matches the later batch exactly and reads both files back before completing the build. Each directory contains a local `replay.json` report. Validation used Python 3.11, NumPy 1.26.4, SciPy 1.14.1, pandas 2.2.3, PyArrow 17.0.0 and openpyxl 3.1.5.
+
+### How the original split and features are recovered
+
+- The [split file](../splits/ppg-bp-v5.json) uses one-based positions after sorting the 219 source records by numeric `subject_ID`. The 73 entries in `test_positions` come from the saved test assignments. The other 146 groups form the saved train partition. The original split was unseeded. All PPG-BP groups were external to the model trained on VitalDB.
+- `last_clip` lists the last retained recording (1–3) for each position. The [signal code](../segmentdb/ppgbp.py) resamples 2,100 samples to 210, smooths the signal, detects valleys and subtracts a cubic spline baseline. When an earlier clip has too few knots for the spline, the historical processing keeps an empty row and continues. This contributes four extra windows in the test split and seven across the full cohort.
+- `second_choice_positions` selects the second eligible beat for the indicated positions. The original routine could draw a random beat. For 37 rejected final clips with two candidates, the original draw was unavailable. Using the first candidate reproduces every recorded rejection. The code reproduces the archived outputs without claiming to recover the original random sequence.
+- Both batches share a representative pulse when available. The earlier Hx and SEN calculations count distinct amplitudes at full precision. The later batch rounds amplitudes to two decimals first. Missing beats remain missing. Both versions were checked against the saved feature tables by group and window, including all 30 inputs, batch, split and reference pressures.
+
+### Evaluate locally generated tables
+
+Generated group keys are based on public positions and window IDs use the zero-based source clip index. These keys differ from the random codes in previously exported private archives. Always generate predictions with the same local table. The local builder has no prediction archive or original weights. It cannot reproduce the published scores by itself.
+
+For example, if you have an authorized VitalDB feature table with its original assignments, run the following commands on the local deduplicated test file. Use a fresh output directory.
+
+```bash
+python -m pip install -e ".[models,ppgbp]"
+python -m examples.train_vitaldb cohorts/vitaldb.parquet runs/ppg-local --tml --split original --model linear_regression --external cohorts/ppg-bp-test/deduplicated-test.parquet
+python -m examples.evaluate_tml cohorts/ppg-bp-test/deduplicated-test.parquet runs/ppg-local/ppg-bp.parquet --scope subset
+```
+
+To evaluate both historical batches, use `historical-test.parquet` in both commands with a new output directory. For a full-cohort historical evaluation use `cohorts/ppg-bp-paper/historical-external.parquet` in both commands and set the evaluator to `--scope paper`. Single-batch comparisons always use `--scope subset`.
+
+The public ordering makes the selection linkable to the source data. Keep the source ZIP, generated features and predictions out of version control. Cite [Liang et al.](https://doi.org/10.1038/sdata.2018.20), [PPG-BP v5](https://doi.org/10.6084/m9.figshare.5459299.v5) and [SegmentDB](https://doi.org/10.34133/hds.0511).
 
 ## Source code
 
@@ -20,20 +66,23 @@ Start with [the training command](../examples/train_vitaldb.py) and follow `fit_
 
 Choose one file per dataset per run. Concatenating them would count the later batch twice. In PPG-BP the two batches differ in Hx and SEN for the 31 test windows with a representative beat. The other 46 windows are retained with all predictors missing. In Ring the same windows have different selected beats across batches.
 
-**Paper scope.** The published external evaluation used both saved partitions, including 452 PPG-BP and 792 Ring-BP-Dynamic rows. Only VitalDB supplied training data. All numbers computed below describe the smaller test partitions. Use the paper for published results. Neither `--scope paper` nor `--reference` applies to these files.
+The published external evaluation used both saved partitions, including 452 PPG-BP and 792 Ring-BP-Dynamic rows. Only VitalDB supplied training data. The test-only commands below use `--scope subset`. Cite the published paper for Table 10 results.
 
 ## Install and check
 
 From the directory containing `pyproject.toml`, use a clean Python 3.11 environment. The following synthetic checks work with the source archive alone.
 
 ```bash
-python -m pip install -e ".[models]"
+python -m pip install -e ".[models,ppgbp]"
+python -m unittest discover -s tests -p "test_replay_ppgbp.py"
 python -m unittest discover -s tests -p "test_modeling.py"
 python -m unittest discover -s tests -p "test_evaluate_tml.py"
 python -m unittest discover -s tests -p "test_check_tml_subsets.py"
 ```
 
-The remaining examples require separately authorized inputs. If you have the test packages, extract them under `cohorts/` and preserve their folder names.
+## Check a separate archive with saved predictions
+
+Skip this step for locally rebuilt tables. The following checker requires an authorized archive containing matching observations, predictions and scores. Extract each package under `cohorts/` in a separate checkout or use a separate root.
 
 ```text
 cohorts/

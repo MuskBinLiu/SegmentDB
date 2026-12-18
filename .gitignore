@@ -2,6 +2,9 @@
 /runs/
 /scores/
 /cohorts/
+/PPG-BP Database*.zip
+/ppgbp*.zip
+/Data File/
 *-test-v*-review.zip
 *-paper-v*-review.zip
 *-with-tests-*.zip
