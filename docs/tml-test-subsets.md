@@ -2,7 +2,7 @@
 
 [Chinese guide](tml-test-subsets.zh-CN.md) · [Paper and Table 10](https://doi.org/10.34133/hds.0511) · [Code license](../LICENSE)
 
-The repository includes the **PPG-BP split, selection rules and processing code**. Download the source separately. No generated tables, archived predictions, model weights or Ring-BP-Dynamic split are included. All steps below run on a CPU with Python 3.11.
+This repository contains split assignments, selection rules and processing code for [PPG-BP](#rebuild-ppg-bp-from-figshare) and [Ring-BP-Dynamic](#rebuild-ring-bp-dynamic). Obtain the inputs separately. No clinical tables, archived predictions or model weights are included. Both builders run on a CPU with Python 3.11.
 
 ## Rebuild PPG-BP from Figshare
 
@@ -49,6 +49,36 @@ python -m examples.evaluate_tml cohorts/ppg-bp-test/deduplicated-test.parquet ru
 To evaluate both historical batches, use `historical-test.parquet` in both commands with a new output directory. For a full-cohort historical evaluation use `cohorts/ppg-bp-paper/historical-external.parquet` in both commands and set the evaluator to `--scope paper`. Single-batch comparisons always use `--scope subset`.
 
 The public ordering makes the selection linkable to the source data. Keep the source ZIP, generated features and predictions out of version control. Cite [Liang et al.](https://doi.org/10.1038/sdata.2018.20), [PPG-BP v5](https://doi.org/10.6084/m9.figshare.5459299.v5) and [SegmentDB](https://doi.org/10.34133/hds.0511).
+
+## Rebuild Ring-BP-Dynamic
+
+Use an authorized copy of the aligned recordings. A public download for this version has yet to be verified. The [split file](../splits/ring-bp-dynamic-v1.json) lets someone with those recordings link positions to groups, retained windows and beat choices. Keep the source files and generated tables private.
+
+### Input and commands
+
+The examples use `Ring-BP-Dynamic` as the input root. You can name the root freely. Keep the original names of the 63 recording subfolders because their sort order determines group positions. Each must have one CSV with synchronized `ppg_infrared`, `sbp` and `dbp` samples at 100 Hz, with pressures in mmHg. Those three columns suffice. Other tables may coexist, and an empty recording folder can be omitted. Preserve row order and missing samples. The builder starts after pressure downsampling and alignment.
+
+From the repository root, install the dependencies and choose a scope. Replace the path with your input directory. To repeat a scope, supply a new output parent with `--root`.
+
+```bash
+python -m pip install -e ".[ring]"
+python -m examples.replay_ring "/path/to/Ring-BP-Dynamic"
+python -m examples.replay_ring "/path/to/Ring-BP-Dynamic" --scope paper
+```
+
+| Output directory | Groups | Historical file | Deduplicated file |
+| --- | ---: | --- | --- |
+| `cohorts/ring-bp-dynamic-test/` | 10 | `historical-test.parquet` (348 rows) | `deduplicated-test.parquet` (174 rows) |
+| `cohorts/ring-bp-dynamic-paper/` | 28 | `historical-external.parquet` (792 rows) | `deduplicated-external.parquet` (396 rows) |
+
+### From recording groups to two batches
+
+1. **Group positions.** Sort the 63 original recording folder names using Python's default string order, starting at position 1. A key such as `r001` denotes that position. The mapping stores the 28 groups with retained windows. Each `original_split` comes from the saved group assignment. The 18 train groups contribute 222 windows and the 10 test groups contribute 174. The two sets are disjoint. The paper used both for external evaluation and trained the models on VitalDB.
+2. **Window selection.** The [signal code](../segmentdb/ring.py) uses consecutive 3,000-sample windows on the original time grid. Keep windows with complete channels, median SBP of 70–220 mmHg and median DBP of 40–140 mmHg, including both bounds. Apply the historical **linear** PPG signal-to-noise ratio threshold of 3.07 and an autocorrelation peak of at least 0.6. The general Spark pipeline defaults to dB, which changes the retained set.
+3. **Beat selection.** Each entry in `windows` contains three zero-based integers, in order — the original window index, the earlier beat index and the later beat index. Beat index `i` selects the interval from valley `i` up to, but excluding, valley `i + 1`. Find valleys in forward PPG sample order for `earlier` and in reversed sample order within that window for `later`. These choices were recovered by matching the archived features. Reusing them avoids another random draw.
+4. **Output checks.** The [builder](../examples/replay_ring.py) checks the historical reconstruction against the reference and verifies that the deduplicated table equals the `later` rows. Inspect `replay.json` alongside the tables. Both batches share each window's reference pressures. Generate predictions against your chosen local table because private archives may use different keys. The builder produces no model predictions or Table 10 scores.
+
+The original group split used `test_size=0.33` without a fixed seed. The builder reuses the saved assignments. Test mode processes the ten test groups. Paper mode checks all 63 recordings, including the 35 that must yield no retained windows. The reference digest covers the group and window keys, split, batch, both pressures and all 30 features, including missing values. Validation used Python 3.11, NumPy 1.26.4, SciPy 1.14.1, pandas 2.2.3 and PyArrow 17.0.0.
 
 ## Source code
 
@@ -138,6 +168,6 @@ python -m examples.evaluate_tml cohorts/ring-bp-dynamic-test/deduplicated-test.p
 
 ## Interpretation and data use
 
-- A window is identified by `dataset`, `subject_id` and `window_id`. The two versions share relabeled group and window codes within a build. `subject_seg_id` repeats the group code. All rows have `original_split=test`. SBP and DBP are in mmHg. The 31st predictor is derived as `ST = PW - DT`. Nonfinite values and −99999 are missing.
+- A window is identified by `dataset`, `subject_id` and `window_id`. The two versions share these keys within a build. `subject_seg_id` repeats the group code. Test-only files contain `original_split=test`. Full-cohort files preserve both `train` and `test`. SBP and DBP are in mmHg. The 31st predictor is derived as `ST = PW - DT`. Nonfinite values and −99999 are missing.
 - Archived outputs labeled Linear Regression and Lasso coincide. The portable code fits distinct estimators. In the full research archive, some PPG-BP Lasso and both datasets’ CatBoost DBP values differed from Table 10. Historical replay preserves the recorded outputs and leaves publication values untouched.
-- The MIT license covers the code. Test records and predictions are distributed separately and can still be linkable. Confirm source permissions before sharing. Cite [SegmentDB](https://doi.org/10.34133/hds.0511) and, for PPG-BP, [Liang et al.](https://doi.org/10.1038/sdata.2018.20) and the [dataset](https://doi.org/10.6084/m9.figshare.5459299).
+- The MIT license covers the code. Confirm permissions for the source data, linked mappings and predictions separately before sharing. Cite [SegmentDB](https://doi.org/10.34133/hds.0511) and, for PPG-BP, [Liang et al.](https://doi.org/10.1038/sdata.2018.20) and the [dataset](https://doi.org/10.6084/m9.figshare.5459299).

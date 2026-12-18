@@ -2,7 +2,7 @@
 
 [English](tml-test-subsets.md) · [论文与表 10 发表值](https://doi.org/10.34133/hds.0511) · [代码许可证](../LICENSE)
 
-项目提供 **PPG-BP 原始划分、选片和选搏规则、处理代码**。原始数据由使用者自行下载。仓库不含逐条观测、归档预测、模型权重或 Ring-BP-Dynamic 划分。生成特征表无需 Spark、Hadoop、GPU 或模型训练。
+本仓库提供 [PPG-BP](#从公开原库生成-ppg-bp-两个版本) 和 [Ring-BP-Dynamic](#ring-bp-dynamic-本地重建) 的原始划分、选取规则和处理代码。两库输入均需另行取得。源码中不含逐条观测、归档预测或模型权重。生成特征表无需 Spark、Hadoop、GPU 或模型训练。
 
 ## 从公开原库生成 PPG-BP 两个版本
 
@@ -48,6 +48,36 @@ python -m examples.evaluate_tml cohorts/ppg-bp-test/deduplicated-test.parquet ru
 
 复核历史双批次时，将两条命令中的特征文件都换成 `historical-test.parquet`，使用新输出目录。按论文完整范围评估时，改用 `cohorts/ppg-bp-paper/historical-external.parquet`，评估参数改成 `--scope paper`。单批次均使用 `--scope subset`。
 
+## Ring-BP-Dynamic 本地重建
+
+请使用获准访问的同版对齐数据。目前尚未核实该版本的公开下载入口。持有同版数据的人可以通过[划分文件](../splits/ring-bp-dynamic-v1.json)关联记录组、保留窗口和选搏结果。请将输入数据和生成的表格保留在本地。
+
+### 输入和运行命令
+
+示例使用 `Ring-BP-Dynamic` 作为输入根目录，根目录名可自定。请保留 63 个有记录的子目录原名，脚本按这些名称排序确定分组位置。每个子目录应恰有一个 CSV 同时包含已同步的 `ppg_infrared`、`sbp`、`dbp` 三列，采样率为 100 Hz，血压单位为 mmHg。可以只保留这三列，也可保留其他附表。另一个空目录可省略。请保留采样行顺序和缺失位置。脚本从完成血压降采样和同步后的文件开始处理。
+
+在仓库根目录安装依赖，再按需要运行测试分区或完整队列命令。请将示例路径替换为实际输入目录。同一范围再次运行时，用 `--root` 指定新的输出父目录。
+
+```bash
+python -m pip install -e ".[ring]"
+python -m examples.replay_ring "/path/to/Ring-BP-Dynamic"
+python -m examples.replay_ring "/path/to/Ring-BP-Dynamic" --scope paper
+```
+
+| 输出目录 | 记录组 | 历史复现版 | 去重版 |
+| --- | ---: | --- | --- |
+| `cohorts/ring-bp-dynamic-test/` | 10 | `historical-test.parquet`，348 行 | `deduplicated-test.parquet`，174 行 |
+| `cohorts/ring-bp-dynamic-paper/` | 28 | `historical-external.parquet`，792 行 | `deduplicated-external.parquet`，396 行 |
+
+### 如何从记录组重建两个批次
+
+1. **分组。** 按 Python 默认字符串顺序对 63 个有记录的原目录名排序，从 1 编号。输出组号采用 `r001` 形式，数字表示原始排序位置。映射保存筛选后仍有窗口的 28 个组。每组 `original_split` 沿用原始划分，训练分区 18 组、222 窗，测试分区 10 组、174 窗，两者没有组别交叉。论文将这两个分区合并用于外部评估，模型只用 VitalDB 训练。
+2. **筛窗。** [信号处理代码](../segmentdb/ring.py)按原始行序每 3,000 个采样点连续分窗。要求三通道均无缺失，SBP 中位数在 70–220 mmHg 之间，DBP 中位数在 40–140 mmHg 之间，均含边界。历史筛选使用 PPG **线性信噪比** ≥ 3.07、自相关峰值 ≥ 0.6。通用 Spark 流程默认按 dB 计算，会改变入选窗口。
+3. **选搏。** `windows` 中每行依次为原始窗口序号、早批选搏序号和后批选搏序号，三项均从 0 开始。序号 `i` 选取第 `i` 个波谷到第 `i + 1` 个波谷之间的采样点，含左端、不含右端。早批 `earlier` 按 PPG 原序检测波谷，后批 `later` 将同一窗内的 PPG 采样点倒序后检测波谷。选搏序号通过匹配归档特征恢复，重建时直接使用，无需重新随机抽取。
+4. **核验。** [生成脚本](../examples/replay_ring.py)根据归档基准校验历史复现版，并核对去重版与 `later` 批次完全一致。两批共用同一窗口的参考血压。可在输出目录查看 `replay.json`。本地生成的编号可能与私有归档不同，评估时应使用对应版本重新生成预测。脚本仅重建输入表，不产生模型预测或表 10 指标。
+
+原始划分以记录组为单位，使用 `test_size=0.33`，没有固定随机种子。脚本直接沿用已保存的分组。默认模式处理 10 个测试组，完整队列模式核对全部 63 组，包括应当没有窗口入选的 35 组。整表校验覆盖组号、窗口号、分区、批次、两项参考血压和 30 项特征，含缺失位置。验证环境为 Python 3.11、NumPy 1.26.4、SciPy 1.14.1、pandas 2.2.3 和 PyArrow 17.0.0。
+
 ## 从哪里读代码
 
 1. [训练入口](../examples/train_vitaldb.py)读取 VitalDB 和外部库的特征表。`--model` 选择回归器，`--tml` 按库输出带批次标识的预测。
@@ -84,7 +114,7 @@ python -m unittest discover -s tests -p "test_check_tml_subsets.py"
 
 ## 单独校验含归档预测的完整测试包
 
-本地从公开 ZIP 生成的表已经自动校验，跳过本节。以下步骤仅适用于另行获得授权、带有配套预测和汇总文件的完整测试包。请将其解压到另一份项目的 `cohorts/` 或使用不同的根目录，保留以下结构。
+本地重建的两个库均已自动校验，可跳过本节。以下步骤仅适用于另行获得授权、带有配套预测和汇总文件的完整测试包。请将其解压到另一份项目的 `cohorts/` 或使用不同的根目录，保留以下结构。
 
 ```text
 cohorts/
@@ -140,6 +170,6 @@ python -m examples.evaluate_tml cohorts/ring-bp-dynamic-test/deduplicated-test.p
 
 ## 字段、论文口径和数据使用
 
-- 窗口键为 `dataset`、`subject_id` 和 `window_id`。记录组和组内窗口均已重新编号。同一次构建的两版共用编号，`subject_seg_id` 与记录组编号一致。`original_split` 全部为 `test`。SBP、DBP 单位为 mmHg。程序从 30 个输入列派生第 31 个预测量 `ST = PW - DT`。非有限数值和 −99999 视为缺失。
+- 窗口键为 `dataset`、`subject_id` 和 `window_id`。同一次构建的两版共用编号，`subject_seg_id` 与记录组编号一致。测试子集的 `original_split` 全部为 `test`，完整外部队列保留 `train` 和 `test` 两个分区。SBP、DBP 单位为 mmHg。程序从 30 个输入列派生第 31 个预测量 `ST = PW - DT`。非有限数值和 −99999 视为缺失。
 - 归档中标为 Linear Regression 和 Lasso 的预测相同。当前代码分别实现两种模型。核对完整外部评估集时，PPG-BP 的 Lasso 和两库的 CatBoost 舒张压部分指标与论文存在差异。历史复现版忠实保留归档输出，发表值单独保存。
 - MIT 许可证仅覆盖代码。数据和预测需按各自来源单独核对授权。重新编号后仍有数据关联风险。请引用 [SegmentDB](https://doi.org/10.34133/hds.0511)。使用 PPG-BP 时另请引用[原始研究](https://doi.org/10.1038/sdata.2018.20)与[数据来源](https://doi.org/10.6084/m9.figshare.5459299)。

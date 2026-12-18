@@ -10,7 +10,9 @@
 
 **[Rebuild PPG-BP locally](#rebuild-ppg-bp-locally)** · [Original split and selection rules](splits/ppg-bp-v5.json) · [Processing code](segmentdb/ppgbp.py)
 
-Download the PPG-BP source data directly from its authors. This repository excludes the clinical tables, archived predictions, model weights and Ring-BP-Dynamic split.
+**[Rebuild Ring-BP-Dynamic locally](#rebuild-ring-bp-dynamic-locally)** · [Saved split and beat choices](splits/ring-bp-dynamic-v1.json) · [Processing code](segmentdb/ring.py)
+
+Obtain the source data separately. The repository includes the split and processing code for both datasets. Anyone with the matching Ring recordings can link the published positions and beat choices to those records. Keep source recordings and generated tables private. No clinical tables, archived predictions or model weights are included.
 
 [![Paper PDF](https://img.shields.io/badge/Paper-PDF-b31b1b?style=flat-square)](https://pmc-oa-opendata.s3.amazonaws.com/PMC13875008.1/PMC13875008.1.pdf) [![Journal Health Data Science](https://img.shields.io/badge/Journal-Health_Data_Science-1f6feb?style=flat-square)](https://doi.org/10.34133/hds.0511) [![Full text on PubMed Central](https://img.shields.io/badge/Full_text-PubMed_Central-087e78?style=flat-square)](https://pmc.ncbi.nlm.nih.gov/articles/PMC13875008/) [![Citation BibTeX](https://img.shields.io/badge/Citation-BibTeX-6741b3?style=flat-square)](#citation)
 
@@ -66,6 +68,25 @@ For the **complete external cohort** used in the paper, add `--scope paper`. Thi
 
 The split uses positions in the public dataset. Anyone with the source ZIP can link them to source records. Keep generated files local. See the [reconstruction notes](docs/tml-test-subsets.md#rebuild-ppg-bp-from-figshare) for selection rules, validation and scoring.
 
+## Rebuild Ring-BP-Dynamic locally
+
+You need **authorized access to the matching 100 Hz aligned recordings**. No public download for this input has been verified. Run the commands from the repository root. Keep the recordings outside the source tree.
+
+```bash
+python -m pip install -e ".[ring]"
+python -m examples.replay_ring "/path/to/Ring-BP-Dynamic"
+python -m examples.replay_ring "/path/to/Ring-BP-Dynamic" --scope paper
+```
+
+The [offline builder](examples/replay_ring.py) writes two Parquet tables and a verification report for each scope.
+
+| Scope | Output directory | Groups | Historical rows | Later batch only |
+| --- | --- | ---: | ---: | ---: |
+| Saved test split (default) | `cohorts/ring-bp-dynamic-test/` | 10 | 348 | 174 |
+| Complete external cohort (`--scope paper`) | `cohorts/ring-bp-dynamic-paper/` | 28 | 792 | 396 |
+
+Each window contributes two different representative beats to the historical version. The deduplicated version keeps the later beat. See the [Ring input layout, filtering and beat selection](docs/tml-test-subsets.md#rebuild-ring-bp-dynamic) or [Chinese guide](docs/tml-test-subsets.zh-CN.md#ring-bp-dynamic-本地重建). Both commands stop at feature reconstruction.
+
 ## TML code and test subsets
 
 **[TML guide](docs/tml-test-subsets.md)** · [Chinese guide](docs/tml-test-subsets.zh-CN.md) · [Paper](https://doi.org/10.34133/hds.0511)
@@ -91,7 +112,7 @@ python -m unittest discover -s tests -p "test_check_tml_subsets.py"
 
 ### Test data and evaluation
 
-The counts below describe the original **test** partition. Both versions share the same windows and reference pressures. Use one version per analysis. Locally reconstructed PPG-BP tables require fresh predictions with matching window and batch keys. The separate archive checks below apply only to users who have a complete, authorized archive with matching prediction files.
+The counts below describe the original **test** partition. Both versions share the same windows and reference pressures. Use one version per analysis. Locally reconstructed tables for either dataset require fresh predictions with matching window and batch keys. The separate archive checks below apply only to users who have a complete, authorized archive with matching prediction files.
 
 | Test subset | Record groups | Historical rows | Deduplicated rows |
 | --- | ---: | ---: | ---: |
