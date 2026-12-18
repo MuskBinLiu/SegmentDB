@@ -1,6 +1,7 @@
 """Representative PPG pulses and source implementations of Table 7 features."""
 
 import random
+from typing import NamedTuple
 
 import numpy as np
 from scipy import interpolate, signal, stats
@@ -147,6 +148,15 @@ def pulse_features(pulse, fs=100):
     }
 
 
+class PulseSelection(NamedTuple):
+    """A beat with its start and the valley indices on the 100 Hz time grid."""
+
+    filtered: np.ndarray
+    valleys: np.ndarray
+    start: int | None
+    pulse: np.ndarray | None
+
+
 def _short_pulse(x, fs, rng):
     """Select a complete beat from a resampled PPG-BP clip.
 
@@ -161,18 +171,18 @@ def _short_pulse(x, fs, rng):
     widths = np.diff(valleys)
     candidates = np.flatnonzero((widths > 0.3 * fs) & (widths < 2.5 * fs))
     if not 1 <= candidates.size <= 2:
-        return None
+        return PulseSelection(smoothed, valleys, None, None)
     i = rng.choice(candidates)
     start, end = valleys[i:i + 2]
     baseline = interpolate.CubicSpline(valleys, smoothed[valleys])
     pulse = smoothed[start:end] - baseline(np.arange(start, end))
-    if pulse.min() < 0:
-        return None
-    return pulse
+    if pulse.min() < 0 or np.ptp(pulse) == 0:
+        return PulseSelection(smoothed, valleys, None, None)
+    return PulseSelection(smoothed, valleys, int(start), pulse)
 
 
-def describe_pulse(ppg, fs=100, *, seed=0, short_clip=False):
-    """Select one complete pulse from a PPG window and compute its features.
+def select_pulse(ppg, fs=100, *, seed=0, short_clip=False):
+    """Select one complete pulse and retain its position in the processed signal.
 
     A local seed makes random selection repeatable across Spark task retries.
     Pass a different seed to resample the representative pulse.
@@ -180,14 +190,21 @@ def describe_pulse(ppg, fs=100, *, seed=0, short_clip=False):
     """
     x = np.asarray(ppg, dtype=float)
     if x.ndim != 1 or x.size < 28 or not np.all(np.isfinite(x)) or x.std() == 0:
-        return dict.fromkeys(PULSE_TYPES)
+        return PulseSelection(x, np.array([], dtype=int), None, None)
     rng = random.Random(seed)
     if short_clip:
-        return pulse_features(_short_pulse(x, fs, rng), fs)
+        return _short_pulse(x, fs, rng)
     filtered = band_pass_filter((x - x.mean()) / x.std(), order=4, b=0.5, a=8, fs=fs)
-    valleys = _valleys(filtered, fs)
+    valleys = np.asarray(_valleys(filtered, fs), dtype=int)
     if len(valleys) < 2:
-        return dict.fromkeys(PULSE_TYPES)
+        return PulseSelection(filtered, valleys, None, None)
     # Skip the first interval where possible, as in the random pulse extractor.
     i = rng.randrange(1, len(valleys) - 1) if len(valleys) > 2 else 0
-    return pulse_features(filtered[valleys[i]:valleys[i + 1]], fs)
+    start, end = valleys[i:i + 2]
+    return PulseSelection(filtered, valleys, int(start), filtered[start:end])
+
+
+def describe_pulse(ppg, fs=100, *, seed=0, short_clip=False):
+    """Select one representative beat and compute its Table 7 descriptors."""
+    selected = select_pulse(ppg, fs, seed=seed, short_clip=short_clip)
+    return pulse_features(selected.pulse, fs)

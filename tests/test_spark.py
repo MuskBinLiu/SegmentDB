@@ -87,6 +87,12 @@ class SparkTests(unittest.TestCase):
             self.assertNotIn("sbp_median", segments.columns)
             self.assertEqual(segments.count(), 3)
             job("features", "segments", "features", "--partitions", "2")
+            # A completed recording may still be missing individual windows.
+            segments.where("window_id != 1").write.parquet(path("prior"))
+            job("stats", "segments", "delta", "--processed", path("prior"))
+            delta = self.spark.read.parquet(path("delta"))
+            self.assertNotIn("pulse_pw", delta.columns)
+            self.assertEqual([(r.window_id, r.sbp_median) for r in delta.collect()], [(1, 110)])
             job("select", "features", "selected", "--where", "sbp_median >= 110",
                 "--min-subject-sbp-std", "5")
             clean = self.spark.read.parquet(path("selected")).orderBy("window_id")

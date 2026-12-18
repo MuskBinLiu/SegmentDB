@@ -14,6 +14,15 @@ QUALITY = {
     "queensland": (7.923, 0.6),
 }
 
+# Historical SQL examples used the unlogged Welch power ratio and slightly
+# different numeric cutoffs. Keep them separate from the printed table.
+CLUSTER_QUALITY = {
+    **QUALITY,
+    "mimic-iii": (11.34, 0.7, 9.903, 0.4),
+    "vitaldb": (1.652, 0.6, 27.5, 0.5),
+    "queensland": (7.023, 0.6),
+}
+
 _SBP_RANGE = "sbp_median BETWEEN 70 AND 220"
 _DBP_RANGE = "dbp_median BETWEEN 40 AND 140"
 _VALID_SBP = "abs(sbp_median) < double('Infinity') AND sbp_median <> -99999"
@@ -40,35 +49,43 @@ def _minimum(value):
     return float(value)
 
 
-def high_quality(frame, dataset, *, min_sbp_std=None, window_seconds=30):
+def high_quality(frame, dataset, *, min_sbp_std=None, window_seconds=30, profile="paper"):
     """Select complete windows using the inclusive Table 4 quality thresholds.
 
     AC is the autocorrelation peak (*_ypeak). The optional lower bound
     min_sbp_std applies within each window, as in the SQL example on page 8.
     Table 4 was derived with 30-second windows at 100 Hz. Set window_seconds
     explicitly to apply the same thresholds to a different window length.
+    The cluster profile follows the original SQL examples using linear SNR
+    and no explicit length condition. It accepts partial tails.
     """
     if dataset not in QUALITY:
         raise ValueError(f"Table 4 has no thresholds for {dataset!r}")
     if type(window_seconds) is not int or not 1 <= window_seconds <= 30:
         raise ValueError("window_seconds must be a whole number from 1 to 30")
     source = _source(frame, dataset)
-    snr, ac, *abp = QUALITY[dataset]
-    params = {"samples": 100 * window_seconds, "snr": snr, "ac": ac}
+    if profile not in ("paper", "cluster"):
+        raise ValueError("profile must be paper or cluster")
+    cutoffs = CLUSTER_QUALITY if profile == "cluster" else QUALITY
+    snr, ac, *abp = cutoffs[dataset]
+    suffix = "_linear" if profile == "cluster" else ""
+    params = {"snr": snr, "ac": ac}
     # Spark orders NaN above all numbers, including positive infinity.
     conditions = [
-        "ppg_length = :samples",
         "ppg_empty_ratio = 0",
-        "ppg_snr >= :snr AND ppg_snr < double('Infinity')",
+        f"ppg_snr{suffix} >= :snr AND ppg_snr{suffix} < double('Infinity')",
         "ppg_ypeak >= :ac AND ppg_ypeak < double('Infinity')",
         _complete_bp(dataset),
         _SBP_RANGE,
         _DBP_RANGE,
     ]
+    if profile == "paper":
+        params["samples"] = 100 * window_seconds
+        conditions.append("ppg_length = :samples")
     if abp:
         params.update(abp_snr=abp[0], abp_ac=abp[1])
         conditions.extend([
-            "abp_snr >= :abp_snr AND abp_snr < double('Infinity')",
+            f"abp_snr{suffix} >= :abp_snr AND abp_snr{suffix} < double('Infinity')",
             "abp_ypeak >= :abp_ac AND abp_ypeak < double('Infinity')",
         ])
     if min_sbp_std is not None:
@@ -118,6 +135,11 @@ def quality_report(frame, dataset):
     if "subject_id" in source.columns:
         subjects = "nullif(count(DISTINCT nullif(trim(cast(subject_id AS string)), '')), 0)"
     bp = _complete_bp(dataset)
+    extracted = "cast(NULL AS bigint)"
+    if "pulse_pw" in source.columns:
+        extracted = "count_if(pulse_pw > 0 AND pulse_pw < double('Infinity'))"
+    elif "ppg_rep_pulse" in source.columns:
+        extracted = "count_if(ppg_rep_pulse NOT IN ('', 'e'))"
     return frame.sparkSession.sql(
         f"""
         SELECT :dataset AS dataset,
@@ -131,7 +153,7 @@ def quality_report(frame, dataset):
                count_if({_DBP_RANGE}) AS dbp_in_range,
                count_if({_VALID_SBP} AND {_VALID_DBP}) AS bp_available,
                count_if(ppg_valley_num >= 2) AS pulse_detected,
-               count_if(pulse_pw > 0 AND pulse_pw < double('Infinity')) AS pulse_extracted
+               {extracted} AS pulse_extracted
         FROM {{source}}
         """,
         args={"dataset": dataset}, source=source,

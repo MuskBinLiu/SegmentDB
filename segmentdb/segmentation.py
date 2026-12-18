@@ -19,6 +19,52 @@ def segment_schema(dataset):
     return schema
 
 
+def from_legacy_segments(frame, dataset):
+    """Read the five original cluster jobs' 100 Hz Parquet windows.
+
+    Read the partition root so Spark includes subject_seg_id. The original
+    *_ws channels use pipes and retain signed values. A subject ID is kept
+    only when supplied separately. Unresampled, dash-joined MIMIC debug
+    exports have a different time grid and cannot be read as these windows.
+    """
+    if dataset == "ppg-bp":
+        raise ValueError("PPG-BP clips have no cluster segment export")
+    channels = channel_names(dataset)
+    required = ["subject_seg_id", "window_id"]
+    for channel in channels:
+        required.extend([f"{channel.upper()}_ws", f"{channel.upper()}_length"])
+    for name in required:
+        if name not in frame.columns:
+            raise ValueError(f"Missing original segment column {name}")
+
+    recording = F.trim(F.col("subject_seg_id").cast("string"))
+    subject = F.col("subject_id") if "subject_id" in frame.columns else F.lit(None)
+    window = F.col("window_id").cast("string")
+    fields = [
+        F.lit(dataset).alias("dataset"),
+        subject.cast("string").alias("subject_id"),
+        F.when(recording != "", recording).otherwise(
+            F.raise_error("Missing recording ID")
+        ).alias("subject_seg_id"),
+        F.when(window.rlike("^[0-9]+$"), window.cast("long")).otherwise(
+            F.raise_error("Invalid window ID")
+        ).alias("window_id"),
+    ]
+    for channel in channels:
+        samples = F.col(f"{channel.upper()}_ws")
+        length = F.col(f"{channel.upper()}_length").cast("long")
+        valid = (length == F.size(F.split(samples, r"\|"))) & length.between(1, 3000)
+        if channel != "ppg":
+            valid &= length == F.col("PPG_length").cast("long")
+        fields.extend([
+            samples.alias(channel),
+            F.when(valid, length).otherwise(
+                F.raise_error(f"Invalid or misaligned {channel} sample count")
+            ).alias(f"{channel}_length"),
+        ])
+    return frame.select(*fields)
+
+
 def segment_recordings(frame, dataset, *, window_seconds=30):
     """Align channels on workers, keeping a single recording window per group.
 

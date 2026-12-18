@@ -1,10 +1,12 @@
 """Read aligned waveform exports into the sample layout used by build_segments."""
 
+import csv
+import io
 import math
 import re
 from urllib.parse import urlsplit
 
-from pyspark.sql import Window, functions as F
+from pyspark.sql import Window, functions as F, types as T
 
 from .preprocessing import SOURCES
 
@@ -28,8 +30,39 @@ def _recording_id(spark, path):
     return F.regexp_extract(F.input_file_name(), re.escape(prefix) + r"/(.+)\.csv$", 1)
 
 
-def _waveforms(frame, recording, dataset, order_col, subject_col=None):
+def _file_order(spark, path, pattern, recording, channels, subject_col):
+    """Carry the CSV row offset through shuffles, like the whole-file MIMIC job."""
+    files = spark.read.text(
+        str(path), wholetext=True, recursiveFileLookup=True, pathGlobFilter=pattern,
+    ).select(recording.alias("recording"), "value")
+    names = [*channels]
+    schema = T.StructType().add("subject_seg_id", "string").add("_order", "long")
+    for channel in channels:
+        schema.add(channel, "string")
+    if subject_col is not None:
+        names.append(subject_col)
+        schema.add("subject_id", "string")
+
+    def read_partition(records):
+        for key, text in records:
+            reader = csv.reader(io.StringIO(text.lstrip("\ufeff")), strict=True)
+            header = next(reader, [])
+            if any(header.count(name) != 1 for name in names):
+                raise ValueError(f"Expected each CSV column exactly once: {names}")
+            positions = [header.index(name) for name in names]
+            for offset, values in enumerate(reader):
+                if len(values) != len(header):
+                    raise ValueError("Incomplete CSV row. Keep empty fields for missing samples")
+                yield key, offset, *(values[i].strip() or None for i in positions)
+
+    return spark.createDataFrame(files.rdd.mapPartitions(read_partition), schema)
+
+
+def _waveforms(spark, path, recording, dataset, order_col, subject_col=None, pattern="*.csv"):
     channels = SOURCES[dataset].columns
+    if order_col is None:
+        return _file_order(spark, path, pattern, recording, channels, subject_col)
+    frame = _csv(spark, path, pattern)
     names = [order_col, *channels]
     if subject_col is not None:
         names.append(subject_col)
@@ -66,16 +99,18 @@ def _index(rows):
     return rows.withColumn("index", index).drop("_order")
 
 
-def load_recordings(spark, path, dataset, *, order_col, subject_col=None):
+def load_recordings(spark, path, dataset, *, order_col, subject_col=None, pattern="*.csv"):
     """Read a header CSV per recording, with a numeric sample order column.
 
     Each recording ID is the file stem, including any subdirectories below
     the input directory. A subject ID is retained only if explicitly supplied.
     Input rows must be aligned samples at the rate declared in SOURCES.
+    Set order_col=None only for chronologically ordered exports without an
+    index. That mode loads one complete file at a time on each worker.
+    Use pattern="data.csv" to select Ring recordings beside metadata files.
     """
-    frame = _csv(spark, path)
     recording = _recording_id(spark, path)
-    return _index(_waveforms(frame, recording, dataset, order_col, subject_col))
+    return _index(_waveforms(spark, path, recording, dataset, order_col, subject_col, pattern))
 
 
 def load_mimic(spark, root, *, order_col="index", min_minutes=30):
@@ -88,7 +123,7 @@ def load_mimic(spark, root, *, order_col="index", min_minutes=30):
     """
     if not math.isfinite(min_minutes) or min_minutes < 0:
         raise ValueError("min_minutes must be nonnegative and finite")
-    rows = _waveforms(_csv(spark, root), _recording_id(spark, root), "mimic-iii", order_col)
+    rows = _waveforms(spark, root, _recording_id(spark, root), "mimic-iii", order_col)
     recording = F.col("subject_seg_id")
     rows = rows.withColumn(
         "subject_id",
@@ -129,7 +164,7 @@ def load_vitaldb(spark, root, *, order_col="index"):
             F.concat(F.lit("caseid_"), "caseid", F.lit("_art_ppg")).alias("subject_seg_id"),
         )
     )
-    frame = _csv(spark, root + "/art_ppg_files", "caseid_*_art_ppg.csv")
     recording = F.regexp_extract(F.input_file_name(), r"/(caseid_[0-9]+_art_ppg)\.csv$", 1)
-    samples = _waveforms(frame, recording, "vitaldb", order_col)
+    samples = _waveforms(spark, root + "/art_ppg_files", recording, "vitaldb", order_col,
+                         pattern="caseid_*_art_ppg.csv")
     return _index(samples.join(selected, "subject_seg_id", "inner"))

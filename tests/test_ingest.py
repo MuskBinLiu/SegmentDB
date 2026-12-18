@@ -95,6 +95,30 @@ class IngestTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ABP"):
             load_mimic(self.spark, self.root / "other", min_minutes=0)
 
+    def test_mimic_file_order_retains_blank_samples(self):
+        from segmentdb.ingest import load_mimic
+
+        for key in ("001", "002"):
+            self.write_csv(f"{key}/wave.csv", "PPG,ABP\n9,110\n,100\n-1,80\n")
+        samples = load_mimic(self.spark, self.root, order_col=None, min_minutes=0)
+        rows = samples.repartition(2).orderBy("subject_seg_id", "index").collect()
+        self.assertEqual(
+            [(r.subject_id, r["index"], r.PPG) for r in rows],
+            [(key, i, value) for key in ("001", "002") for i, value in enumerate(("9", None, "-1"))],
+        )
+
+    def test_file_order_selects_waveforms_beside_metadata(self):
+        from segmentdb.ingest import load_recordings
+
+        self.write_csv("clip/info.csv", "note\nmetadata\n")
+        self.write_csv("clip/data.csv", "person,ppg_infrared,sbp,dbp\n"
+                       '"subject,1",50,110,60\n"subject,1",20,115,80\n')
+        samples = load_recordings(self.spark, self.root, "ring-bp-dynamic", order_col=None,
+                                  subject_col="person", pattern="data.csv")
+        rows = samples.orderBy("index").collect()
+        self.assertEqual([(r.subject_id, r.subject_seg_id, r.ppg_infrared) for r in rows],
+                         [("subject,1", "clip/data", "50"), ("subject,1", "clip/data", "20")])
+
     def test_single_recording_keeps_source_units_and_no_subject(self):
         from segmentdb.ingest import load_recordings
         from segmentdb.segmentation import segment_recordings

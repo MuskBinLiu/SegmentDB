@@ -15,7 +15,7 @@
 
 <sub>Recorded PPG and arterial pressure from <a href="https://physionet.org/content/mimic3wdb/1.0/39/3981728/">MIMIC-III</a> (Moody et al., <a href="https://opendatacommons.org/licenses/odbl/1-0/">ODbL 1.0</a>) and <a href="https://vitaldb.net/dataset/">VitalDB</a> (Lee et al., <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>). Each trace shows four seconds resampled to 100 Hz and scaled separately for display. <a href="#quickstart">Reproduce the waveforms</a> · <a href="#spark-pipeline">Table 4 thresholds</a></sub>
 
-**[Paper](https://doi.org/10.34133/hds.0511)** · **[PySpark jobs](segmentdb/warehouse.py)** · **[Cluster guide](docs/pyspark.md)** · **[Source code](segmentdb/)**
+**[Paper](https://doi.org/10.34133/hds.0511)** · **[PySpark jobs](segmentdb/warehouse.py)** · **[Analysis notebook](examples/analysis.ipynb)** · **[Model evaluation](docs/models.md)** · **[Cluster guide](docs/pyspark.md)**
 
 [Installation](#installation) · [Quickstart](#quickstart) · [Datasets](#datasets) · [Spark pipeline](#spark-pipeline) · [Features](#features) · [Citation](#citation)
 
@@ -24,8 +24,8 @@
 ## Highlights
 
 - The [study](https://doi.org/10.34133/hds.0511) combines **over 13 million segments** to test how well models trained on one dataset perform on another.
-- Extract signal quality, pulse shape, blood pressure and optional heart rate variability (HRV) features from **100 Hz waveforms**.
-- Run independent **PySpark jobs** for segmentation, feature extraction, SQL cohort selection and analysis. Reuse the stored features when changing a cohort definition.
+- Run **PySpark jobs** for segmentation, signal quality, BP and HRV. Inspect waveforms by SNR and autocorrelation bucket before selecting a cohort with Spark SQL.
+- Extract **164 pulse descriptors** from representative beats and their derivatives. Train and evaluate [11 regression models](docs/models.md) across datasets using the study’s 31 predictors.
 
 ## Installation
 
@@ -105,25 +105,31 @@ The [job runner](segmentdb/warehouse.py) implements the processing layers in [Fi
 |:--|:--|:--|
 | [Ingest](segmentdb/ingest.py) | CSV readers, ordered windows and metadata joins | Aligned samples with recording and optional subject IDs |
 | [Segment](segmentdb/segmentation.py) | `groupBy` and `applyInPandas` | Non-overlapping 100 Hz windows |
-| [Features](segmentdb/spark_features.py) | `rdd.mapPartitions` with an explicit Spark schema | Waveforms, quality, BP, pulse and optional HRV features |
-| [Select and summarize](segmentdb/subsets.py) | Spark SQL, grouped statistics and semi-joins | Table 4 subsets and Table 3-style counts |
-| [Correlate](segmentdb/analysis.py) | Distributed covariance and standard deviation | Segment-level or mean within-subject correlations for Figures 6 and 7 |
+| [Statistics and HRV](segmentdb/spark_features.py) · [BP extraction](segmentdb/bp.py) | Separate `rdd.mapPartitions` jobs | Signal descriptors, 32 HRV fields and BP summaries |
+| [Distributions](segmentdb/distributions.py) · [Selection](segmentdb/subsets.py) | RDD histograms, ML Bucketizer, Spark SQL and semi-joins | Tables 3–4, Figures 4–5 and A1–A2 |
+| [Pulse wave analysis](segmentdb/pwa.py) | Store representative pulses, then run a second extraction job | PPG, VPG, APG, landmarks and pulse features for Figures 8–10 |
+| [Correlations](segmentdb/analysis.py) · [Evaluation](segmentdb/evaluation.py) | Grouped moments, errors and cumulative percentages | Subject and segment results for Figures 6–7 and model comparisons |
 
 **Try it on real signals.** Install the Spark and HRV extras with a compatible JVM and local Hadoop filesystem. The [local Spark example](examples/spark_real_signals.py) uses the same two public recordings as the quickstart. It writes the intermediate layers to a temporary directory, applies Table 4 and prints the retained windows.
 
 ```bash
-python -m pip install ".[spark,hrv]"
+python -m pip install ".[spark,hrv,plots]"
 python examples/spark_real_signals.py --hrv
 ```
+
+**Explore the results.** Add `--output demo` to keep the public example layers, then open the [analysis notebook](examples/analysis.ipynb). It includes SQL summaries, histogram and bucket inspection, subject variability, HRV correlations and a pulse feature correlation matrix. The two example windows demonstrate processing. The subject and model analyses require larger cohorts with subject IDs.
 
 **Run individual jobs.** The default CSV layout requires a de-identified recording key (`subject_seg_id`), a consecutive zero-based integer sample number (`index`) and the [signal columns](#datasets). Use one recording key per uninterrupted recording. Include a separate `subject_id` for subject-level analysis.
 
 ```bash
 python -m segmentdb.warehouse segment queensland recordings/ segments/
-python -m segmentdb.warehouse features queensland segments/ features/ --hrv
-python -m segmentdb.warehouse summary queensland features/ counts/
-python -m segmentdb.warehouse select queensland features/ clean/
-python -m segmentdb.warehouse correlate queensland clean/ correlations/ --level segment
+python -m segmentdb.warehouse stats queensland segments/ stats/
+python -m segmentdb.warehouse hrv queensland segments/ hrv/
+python -m segmentdb.warehouse table3 queensland stats/ summary/
+python -m segmentdb.warehouse select queensland stats/ clean/
+python -m segmentdb.warehouse pulses queensland clean/ pulses/
+python -m segmentdb.warehouse pulse-features queensland pulses/ descriptors/
+python -m segmentdb.warehouse correlate queensland hrv/ correlations/ --level segment
 ```
 
 For a single pass, `python -m segmentdb.spark queensland recordings/ output/ --hrv --high-quality` keeps the original recording-level output schema.
@@ -131,7 +137,7 @@ For a single pass, `python -m segmentdb.spark queensland recordings/ output/ --h
 <details>
 <summary><b>Quality filters and thresholds from Table 4</b></summary>
 
-`--high-quality` selects complete windows with no missing samples, median SBP of 70–220 mmHg and median DBP of 40–140 mmHg. Each signal must meet its minimum signal-to-noise ratio (SNR) and autocorrelation (AC). Table 4 excludes PPG-BP.
+By default, `select` and the single-pass `--high-quality` filter require complete windows with no missing samples, median SBP of 70–220 mmHg and median DBP of 40–140 mmHg. The default applies the printed Table 4 numbers using Equation 4 SNR in dB and the maximum autocorrelation (AC). Table 4 excludes PPG-BP. Use [`select --profile cluster`](docs/pyspark.md#two-snr-conventions) for the historical SQL thresholds on the linear power ratio.
 
 | Dataset | PPG SNR (dB) | PPG AC | ABP SNR (dB) | ABP AC |
 |:--|--:|--:|--:|--:|
@@ -149,14 +155,30 @@ For a single pass, `python -m segmentdb.spark queensland recordings/ output/ --h
 |:--|:--|
 | [Signal and pressure features](segmentdb/features.py) | Quality scores, peak and valley locations, BP summaries and PPG–ABP correlations |
 | [Pulse features](segmentdb/pulse.py) | Pulse width, area, shape and frequency features |
+| [Two-stage PWA](segmentdb/pwa.py) | Representative pulse, derivatives, 14 landmarks and the original 164 descriptor columns |
 | [Heart rate variability](segmentdb/hrv.py) | Time and frequency domain measures from PPG valley intervals, enabled with `--hrv` |
+| [Training and evaluation](docs/models.md) | Held-out VitalDB subjects, five external datasets, model-specific tuning and Spark metrics |
+| [Sampling-rate analysis](examples/downsampling.py) | PPG-BP timing agreement and Bland–Altman plots for Figure 12 |
+
+<details>
+<summary><b>Inspect a real VitalDB pulse and its derivatives</b></summary>
+
+![Representative VitalDB pulse, normalized PPG, first and second derivatives and detected fiducial points.](assets/pulse-vitaldb.png)
+
+The example uses the [VitalDB case 1 recording](#quickstart) from Lee et al. under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The directly detected notch is missing in this pulse. The [plotter](examples/plot_pulse.py) leaves it unmarked.
+
+```bash
+python examples/plot_pulse.py demo/vitaldb/descriptors pulse.png --dataset vitaldb
+```
+
+</details>
 
 <details>
 <summary><b>Differences from the original cluster jobs</b></summary>
 
 The public code shares transformations across the study’s dataset-specific jobs. The published thresholds and processing changes can yield different rows from the original jobs.
 
-- The filter uses `*_snr` in dB from Equation 4 and `*_ypeak` for autocorrelation. The original linear ratios are available as `*_snr_linear`. The `*_ac` columns measure amplitude.
+- The two selection profiles use different SNR scales. Both use `*_ypeak` for autocorrelation. The `*_ac` columns measure amplitude.
 - Pulse selection uses a repeatable seed per recording and window. The short-clip path uses SciPy minima detection. The [pulse module](segmentdb/pulse.py) documents differences between the source formulas and Table 7.
 - A missing sample invalidates its channel for the whole FFT-resampled window. Undefined features are null. The HRV library leaves `ppg_tinn` undefined.
 

@@ -87,7 +87,8 @@ def encode_window(data):
 def extract_features(dataset, data, *, hrv=False, seed=0):
     """Compute descriptors directly on an already segmented 100 Hz window."""
     row = describe_segment(**data, high_hz=8 if dataset == "vitaldb" else 5)
-    row.update(describe_pulse(data["ppg"], seed=seed, short_clip=dataset == "ppg-bp"))
+    pulse_input = data["ppg"][::-1] if dataset == "ring-bp-dynamic" else data["ppg"]
+    row.update(describe_pulse(pulse_input, seed=seed, short_clip=dataset == "ppg-bp"))
     if hrv:
         from .hrv import describe_hrv
 
