@@ -12,6 +12,8 @@
 
 **[Rebuild Ring-BP-Dynamic locally](#rebuild-ring-bp-dynamic-locally)** · [Saved split and beat choices](splits/ring-bp-dynamic-v1.json) · [Processing code](segmentdb/ring.py)
 
+[Fresh-clone verification results](#fresh-clone-verification)
+
 Obtain the source data separately. The repository includes the split and processing code for both datasets. Anyone with the matching Ring recordings can link the published positions and beat choices to those records. Keep source recordings and generated tables private. No clinical tables, archived predictions or model weights are included.
 
 [![Paper PDF](https://img.shields.io/badge/Paper-PDF-b31b1b?style=flat-square)](https://pmc-oa-opendata.s3.amazonaws.com/PMC13875008.1/PMC13875008.1.pdf) [![Journal Health Data Science](https://img.shields.io/badge/Journal-Health_Data_Science-1f6feb?style=flat-square)](https://doi.org/10.34133/hds.0511) [![Full text on PubMed Central](https://img.shields.io/badge/Full_text-PubMed_Central-087e78?style=flat-square)](https://pmc.ncbi.nlm.nih.gov/articles/PMC13875008/) [![Citation BibTeX](https://img.shields.io/badge/Citation-BibTeX-6741b3?style=flat-square)](#citation)
@@ -86,6 +88,21 @@ The [offline builder](examples/replay_ring.py) writes two Parquet tables and a v
 | Complete external cohort (`--scope paper`) | `cohorts/ring-bp-dynamic-paper/` | 28 | 792 | 396 |
 
 Each window contributes two different representative beats to the historical version. The deduplicated version keeps the later beat. See the [Ring input layout, filtering and beat selection](docs/tml-test-subsets.md#rebuild-ring-bp-dynamic) or [Chinese guide](docs/tml-test-subsets.zh-CN.md#ring-bp-dynamic-本地重建). Both commands stop at feature reconstruction.
+
+## Fresh-clone verification
+
+We cloned SegmentDB from GitHub at commit `c65770d`, installed the dependencies from this README in a fresh Python 3.11 environment, and ran both replay commands with the default test scope and with `--scope paper`. The inputs were the original PPG-BP v5 ZIP from Figshare and an authorized copy of the matching 100 Hz aligned Ring-BP-Dynamic recordings.
+
+| Dataset | Scope | Record groups | Historical rows | Deduplicated rows |
+| --- | --- | ---: | ---: | ---: |
+| PPG-BP | Saved test split | 73 | 154 | 77 |
+| PPG-BP | Full external cohort | 219 | 452 | 226 |
+| Ring-BP-Dynamic | Saved test split | 10 | 348 | 174 |
+| Ring-BP-Dynamic | Full external cohort | 28 | 792 | 396 |
+
+All eight generated tables matched previously exported copies of the original feature archives from server 05. We compared group membership within each split, window counts, batch assignments, both reference blood pressures, and all 30 stored features, including missing values. Every deduplicated table matched the later batch of its historical table row for row.
+
+The comparison accounts for the record and window keys that were reassigned in the archive exports. In the PPG-BP `train` partition, eight groups formed four pairs with identical contents and no feature values. We verified their split, contents, and multiplicities. Within each pair, the table values alone cannot identify which original group is which. [Tested commit](https://github.com/MuskBinLiu/SegmentDB/commit/c65770d948922d1ef2ae32a0c706b3f3cb909041) · [Chinese verification notes](docs/tml-test-subsets.zh-CN.md#从-github-重新克隆后的核验结果)
 
 ## TML code and test subsets
 

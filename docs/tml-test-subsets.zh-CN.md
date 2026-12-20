@@ -78,6 +78,21 @@ python -m examples.replay_ring "/path/to/Ring-BP-Dynamic" --scope paper
 
 原始划分以记录组为单位，使用 `test_size=0.33`，没有固定随机种子。脚本直接沿用已保存的分组。默认模式处理 10 个测试组，完整队列模式核对全部 63 组，包括应当没有窗口入选的 35 组。整表校验覆盖组号、窗口号、分区、批次、两项参考血压和 30 项特征，含缺失位置。验证环境为 Python 3.11、NumPy 1.26.4、SciPy 1.14.1、pandas 2.2.3 和 PyArrow 17.0.0。
 
+## 从 GitHub 重新克隆后的核验结果
+
+从 GitHub 克隆 SegmentDB 的 `c65770d` 提交，在独立的 Python 3.11 环境按 README 安装依赖。用 Figshare 的 PPG-BP v5 原版 ZIP 和经授权取得的同版本 Ring-BP-Dynamic 100 Hz 对齐记录，分别运行了默认测试模式和 `--scope paper`。
+
+| 数据集 | 范围 | 记录组 | 历史复现版行数 | 去重版行数 |
+| --- | --- | ---: | ---: | ---: |
+| PPG-BP | 原始测试集 | 73 | 154 | 77 |
+| PPG-BP | 论文完整外部队列 | 219 | 452 | 226 |
+| Ring-BP-Dynamic | 原始测试集 | 10 | 348 | 174 |
+| Ring-BP-Dynamic | 论文完整外部队列 | 28 | 792 | 396 |
+
+生成的 8 张表均与此前从 05 导出的原始特征归档一致。按记录组核对了原始分区、窗口数、批次、两项参考血压、30 项特征及缺失位置。每张去重表都与相应历史复现版的后批逐行一致。
+
+归档副本重编了组号和窗口号。PPG-BP 的 `train` 分区有 8 组构成 4 对同值记录，特征均缺失。已确认这 8 组的分区、内容和出现次数一致，表里的数值无法区分每对中的原始组别。[核验所用提交](https://github.com/MuskBinLiu/SegmentDB/commit/c65770d948922d1ef2ae32a0c706b3f3cb909041)
+
 ## 从哪里读代码
 
 1. [训练入口](../examples/train_vitaldb.py)读取 VitalDB 和外部库的特征表。`--model` 选择回归器，`--tml` 按库输出带批次标识的预测。
